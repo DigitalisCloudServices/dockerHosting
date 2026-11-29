@@ -391,6 +391,42 @@ sudo DH_DOCKER_DATA_ROOT=/opt/docker DH_SHM_SIZE=4900M DH_SHM_NOEXEC=no DH_NONIN
     ./setup.sh --userns-remap=no
 ```
 
+### Per-host settings (environment variables)
+
+Some hosts (for example self-hosted CI runners) need a different firewall or update policy from the web hosts. Set these variables before running `setup.sh` or the script itself. Each one is optional: when it is unset, the script does exactly what it did before the variable existed. Every entry is validated first, and one bad entry stops the script before it changes anything.
+
+`sudo` drops unlisted environment variables, and so does the automatic `sudo` re-run when `setup.sh` is started as a normal user. Put the variables after `sudo`, for example `sudo DH_AIDE_EXCLUDES=/var/lib/docker/containers ./setup.sh`.
+
+| Variable | Script | Format | Default |
+|----------|--------|--------|---------|
+| `DH_FIREWALL_INBOUND_PORTS` | `configure-firewall.sh` | Space-separated `port/proto` public inbound allows, or `none` | `80/tcp 443/tcp 8443/tcp` |
+| `DH_FIREWALL_EXTRA_EGRESS` | `configure-firewall.sh` | Space-separated `proto:destination:port` (proto `tcp`/`udp`, destination an IPv4 address or network CIDR) | empty |
+| `DH_AIDE_EXCLUDES` | `setup-aide.sh` | Space-separated absolute paths to leave out of AIDE (characters `A-Z a-z 0-9 . _ - + @ /`) | empty |
+| `DH_UPDATES_BLACKLIST` | `setup-auto-updates.sh` | Space-separated package names or patterns that unattended-upgrades must not upgrade (characters `A-Z a-z 0-9 . + * _ - ^ $`) | empty |
+
+```bash
+# CI runner: no public service ports, plus egress to one internal registry
+sudo DH_FIREWALL_INBOUND_PORTS=none \
+     DH_FIREWALL_EXTRA_EGRESS="tcp:203.0.113.10:5000 udp:198.51.100.0/24:514" \
+     ./scripts/configure-firewall.sh --force
+```
+
+Firewall notes:
+- SSH (22/tcp) and the private ranges (10/8, 172.16/12, 192.168/16) are always allowed inbound. They cannot be configured away, so you cannot lock yourself out.
+- Ports other than 80/443/8443 get the comment `dockerHosting inbound`. Extra egress rules get `dockerHosting extra egress`.
+- Re-running with `--force` and a changed list converges in place. Managed rules that are no longer listed are deleted one by one with `ufw delete` on the running firewall, with no reset and no disable/enable cycle. Managed rules are the 80/443/8443 rules with their original `HTTP`/`HTTPS`/`Kong API gateway` comments, plus the two comments above. Rules you added by hand are never removed.
+- When the script detaches under `systemd-run`, it passes the variables through to the unit.
+
+Update notes:
+- Each `DH_UPDATES_BLACKLIST` entry becomes one quoted `Unattended-Upgrade::Package-Blacklist` entry in `/etc/apt/apt.conf.d/50unattended-upgrades`, for example `DH_UPDATES_BLACKLIST="docker-ce docker-ce-cli containerd.io docker-.*-plugin nodejs trivy"`. The `Docker` origin stays allowed, so other Docker packages still update.
+- unattended-upgrades reads entries as regular expressions matched from the start of the package name. `docker-ce` therefore also holds `docker-ce-cli`. Use `^docker-ce$` to hold only that package.
+- A re-run with a different list rewrites the file, even without `--force`. Removing the variable returns the file to the default. Hosts that never set the variable keep today's skip-if-configured behaviour.
+
+AIDE notes:
+- Each `DH_AIDE_EXCLUDES` path is written as a `!<path>` rule, and any positive rule for exactly that path is dropped. On a CI runner, `DH_AIDE_EXCLUDES=/var/lib/docker/containers` removes the `/var/lib/docker/containers IgnoreNone` line, which otherwise alerts on every job's container.
+- AIDE matches `!` rules as a prefix, so everything below the path is excluded too.
+- A re-run with a different list rewrites `/etc/aide/aide.conf` and re-initialises the database, even without `--force`. Removing the variable returns the file to the default.
+
 ### Pin /etc/fstab to UUIDs
 
 `setup.sh` runs `scripts/migrate-fstab-to-uuid.sh` before any other step (`--skip=fstab` leaves it out). It rewrites each `/etc/fstab` entry that names a disk by its kernel device name (`/dev/sdb1`, `/dev/vdb`, `/dev/xvdf1`, `/dev/hda2`, `/dev/nvme0n1p1`) to `UUID=...`. It is safe to run on an existing host, and a second run reports "Nothing to migrate".

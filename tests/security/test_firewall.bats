@@ -17,6 +17,10 @@ setup() {
     UFW_LOG="$BATS_TEST_TMPDIR/ufw_calls.log"
     UFW_STATE="$BATS_TEST_TMPDIR/ufw_state"   # "inactive" or "active"
     echo "inactive" > "$UFW_STATE"
+    # What `ufw show added` prints (the rules already in the ufw config).
+    UFW_ADDED="$BATS_TEST_TMPDIR/ufw_added"
+    echo "Added user rules (see 'ufw status' for running firewall):" > "$UFW_ADDED"
+    unset DH_FIREWALL_INBOUND_PORTS DH_FIREWALL_EXTRA_EGRESS
 
     # Default ufw mock: logs every invocation; honors STATE for `status`.
     # Logs are written as one line per call: "<argv>"
@@ -32,6 +36,9 @@ case "\$1" in
     else
         echo "Status: inactive"
     fi
+    ;;
+  show)
+    cat "$UFW_ADDED"
     ;;
   --force)
     if [[ "\$2" == "enable" ]]; then
@@ -65,7 +72,7 @@ UFW_MOCK
         "$SCRIPTS_DIR/configure-firewall.sh" > "$FW_SCRIPT"
     chmod +x "$FW_SCRIPT"
 
-    export UFW_LOG UFW_STATE
+    export UFW_LOG UFW_STATE UFW_ADDED
 }
 
 teardown() {
@@ -593,4 +600,219 @@ UFW_MOCK
     local n
     n=$(grep -cF -- '--force enable' "$UFW_LOG" || true)
     [ "$n" -eq 1 ]
+}
+
+# ── DH_FIREWALL_INBOUND_PORTS / DH_FIREWALL_EXTRA_EGRESS ────────────────────
+
+# mutating_calls — the ufw call log without the read-only `show added` query.
+mutating_calls() {
+    grep -vx 'show added' "$UFW_LOG"
+}
+
+@test "configure-firewall: defaults issue exactly today's ufw calls (cold start)" {
+    run_fw
+    [ "$status" -eq 0 ]
+    diff -u "$REPO_ROOT/tests/fixtures/firewall-default-cold-start.calls" <(mutating_calls)
+}
+
+@test "configure-firewall: defaults issue exactly today's ufw calls (--force on active ufw)" {
+    echo "active" > "$UFW_STATE"
+    run_fw --force
+    [ "$status" -eq 0 ]
+    diff -u "$REPO_ROOT/tests/fixtures/firewall-default-force-active.calls" <(mutating_calls)
+}
+
+@test "configure-firewall: defaults with today's rules already present delete nothing" {
+    cat >> "$UFW_ADDED" <<'EOF'
+ufw allow 22/tcp comment 'SSH'
+ufw allow 80/tcp comment 'HTTP'
+ufw allow 443/tcp comment 'HTTPS'
+ufw allow 8443/tcp comment 'Kong API gateway'
+ufw allow from 10.0.0.0/8
+ufw allow out 53/udp comment 'DNS'
+EOF
+    echo "active" > "$UFW_STATE"
+    run_fw --force
+    [ "$status" -eq 0 ]
+    [ -z "$(ufw_call_line 'delete')" ]
+}
+
+@test "configure-firewall: DH_FIREWALL_INBOUND_PORTS=none opens no public service ports" {
+    DH_FIREWALL_INBOUND_PORTS=none run_fw
+    [ "$status" -eq 0 ]
+    [ -z "$(ufw_call_line 'allow in 80/tcp')" ]
+    [ -z "$(ufw_call_line 'allow in 443/tcp')" ]
+    [ -z "$(ufw_call_line 'allow in 8443/tcp')" ]
+    # Lock-out protection: SSH and the private ranges are always kept.
+    [ -n "$(ufw_call_line 'allow in 22/tcp comment SSH')" ]
+    [ -n "$(ufw_call_line 'allow in from 10.0.0.0/8')" ]
+    [ -n "$(ufw_call_line 'allow in from 172.16.0.0/12')" ]
+    [ -n "$(ufw_call_line 'allow in from 192.168.0.0/16')" ]
+    [ "$(grep -c '^allow in [0-9]' "$UFW_LOG")" -eq 1 ]
+}
+
+@test "configure-firewall: custom DH_FIREWALL_INBOUND_PORTS replaces the public allows" {
+    DH_FIREWALL_INBOUND_PORTS="443/tcp 51820/udp" run_fw
+    [ "$status" -eq 0 ]
+    [ -n "$(ufw_call_line 'allow in 443/tcp comment HTTPS')" ]
+    [ -n "$(ufw_call_line 'allow in 51820/udp comment dockerHosting inbound')" ]
+    [ -z "$(ufw_call_line 'allow in 80/tcp')" ]
+    [ -z "$(ufw_call_line 'allow in 8443/tcp')" ]
+    [ -n "$(ufw_call_line 'allow in 22/tcp')" ]
+    # SSH stays the first allow rule.
+    [[ "$(grep -F 'allow' "$UFW_LOG" | head -n1)" == *"allow in 22/tcp"* ]]
+}
+
+@test "configure-firewall: 22/tcp in DH_FIREWALL_INBOUND_PORTS is not duplicated" {
+    DH_FIREWALL_INBOUND_PORTS="22/tcp 443/tcp" run_fw
+    [ "$status" -eq 0 ]
+    [ "$(grep -c 'allow in 22/tcp' "$UFW_LOG")" -eq 1 ]
+}
+
+@test "configure-firewall: a /32 egress entry matches the form ufw stores (no churn)" {
+    cat >> "$UFW_ADDED" <<'EOF'
+ufw allow out to 203.0.113.10 port 5432 proto tcp comment 'dockerHosting extra egress'
+EOF
+    echo "active" > "$UFW_STATE"
+    DH_FIREWALL_EXTRA_EGRESS="tcp:203.0.113.10/32:5432" run_fw --force
+    [ "$status" -eq 0 ]
+    [ -z "$(ufw_call_line 'delete')" ]
+}
+
+@test "configure-firewall: DH_FIREWALL_EXTRA_EGRESS entries become ufw allow out rules" {
+    DH_FIREWALL_EXTRA_EGRESS="tcp:203.0.113.10:5432 udp:198.51.100.0/24:514" run_fw
+    [ "$status" -eq 0 ]
+    [ -n "$(ufw_call_line 'allow out proto tcp to 203.0.113.10 port 5432 comment dockerHosting extra egress')" ]
+    [ -n "$(ufw_call_line 'allow out proto udp to 198.51.100.0/24 port 514 comment dockerHosting extra egress')" ]
+    # Applied before the default policies.
+    local egress_line deny_out_line
+    egress_line=$(ufw_call_line 'allow out proto udp to 198.51.100.0/24')
+    deny_out_line=$(ufw_call_line 'default deny outgoing')
+    [ "$egress_line" -lt "$deny_out_line" ]
+    [[ "$output" == *"Extra egress"* ]]
+}
+
+@test "configure-firewall: systemd-run detach forwards the DH_FIREWALL_* settings" {
+    # Take the detach path without a real system bus.
+    sed -i.orig 's|\[\[ -S /run/dbus/system_bus_socket \]\]|true|' "$FW_SCRIPT"
+    create_call_log_mock "systemd-run" "$BATS_TEST_TMPDIR/systemd-run.log"
+    DH_FIREWALL_INBOUND_PORTS=none DH_FIREWALL_EXTRA_EGRESS="tcp:203.0.113.10:5432" \
+        run bash "$FW_SCRIPT"
+    [ "$status" -eq 0 ]
+    assert_file_contains "$BATS_TEST_TMPDIR/systemd-run.log" "--setenv=DH_FIREWALL_INBOUND_PORTS=none"
+    assert_file_contains "$BATS_TEST_TMPDIR/systemd-run.log" "--setenv=DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.10:5432"
+}
+
+@test "configure-firewall: default systemd-run detach passes no DH_FIREWALL_* settings" {
+    sed -i.orig 's|\[\[ -S /run/dbus/system_bus_socket \]\]|true|' "$FW_SCRIPT"
+    create_call_log_mock "systemd-run" "$BATS_TEST_TMPDIR/systemd-run.log"
+    run bash "$FW_SCRIPT"
+    [ "$status" -eq 0 ]
+    assert_file_exists "$BATS_TEST_TMPDIR/systemd-run.log"
+    refute_file_contains "$BATS_TEST_TMPDIR/systemd-run.log" "DH_FIREWALL"
+}
+
+@test "configure-firewall: invalid entries fail before any ufw call" {
+    local bad
+    for bad in \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.10:5432 icmp:1.2.3.4:1" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.300:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.10:70000" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.10/33:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:203.0.113.10/24:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:0.0.0.0/0:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:010.0.0.1:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:example.com:443" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:1.2.3.4:443;reboot" \
+        "DH_FIREWALL_EXTRA_EGRESS=tcp:1.2.3.4:0" \
+        "DH_FIREWALL_INBOUND_PORTS=443" \
+        "DH_FIREWALL_INBOUND_PORTS=443/sctp" \
+        "DH_FIREWALL_INBOUND_PORTS=none 443/tcp" \
+        "DH_FIREWALL_INBOUND_PORTS=99999/tcp" \
+        "DH_FIREWALL_INBOUND_PORTS=\$(id)/tcp"; do
+        rm -f "$UFW_LOG"
+        run env "$bad" bash "$FW_SCRIPT" --no-detach
+        [ "$status" -ne 0 ] || { echo "accepted: $bad"; return 1; }
+        [[ "$output" == *"invalid entry"* ]] || { echo "no error for: $bad"; return 1; }
+        [ ! -s "$UFW_LOG" ] || { echo "ufw called for: $bad"; cat "$UFW_LOG"; return 1; }
+    done
+}
+
+@test "configure-firewall: invalid entry also fails before installing ufw" {
+    local apt_log="$BATS_TEST_TMPDIR/apt.log"
+    create_call_log_mock "apt-get" "$apt_log"
+    DH_FIREWALL_EXTRA_EGRESS="tcp:1.2.3.4" run_fw
+    [ "$status" -ne 0 ]
+    [ ! -f "$apt_log" ]
+    [ ! -f "$UFW_LOG" ]
+}
+
+@test "configure-firewall: re-run with a changed list deletes stale managed rules only" {
+    cat >> "$UFW_ADDED" <<'EOF'
+ufw allow 22/tcp comment 'SSH'
+ufw allow 80/tcp comment 'HTTP'
+ufw allow 443/tcp comment 'HTTPS'
+ufw allow 8443/tcp comment 'Kong API gateway'
+ufw allow 9000/tcp comment 'dockerHosting inbound'
+ufw allow 3000/tcp comment 'operator rule'
+ufw allow 8080/tcp comment 'HTTP'
+ufw allow from 10.0.0.0/8
+ufw allow out 53/udp comment 'DNS'
+ufw allow out 80/tcp comment 'HTTP out'
+ufw allow out to 203.0.113.10 port 5432 proto tcp comment 'dockerHosting extra egress'
+ufw allow out to 198.51.100.0/24 port 514 proto udp comment 'dockerHosting extra egress'
+EOF
+    echo "active" > "$UFW_STATE"
+    DH_FIREWALL_INBOUND_PORTS="443/tcp" \
+        DH_FIREWALL_EXTRA_EGRESS="tcp:203.0.113.10:5432" run_fw --force
+    [ "$status" -eq 0 ]
+    # Stale managed rules are deleted ...
+    [ -n "$(ufw_call_line 'delete allow 80/tcp')" ]
+    [ -n "$(ufw_call_line 'delete allow 8443/tcp')" ]
+    [ -n "$(ufw_call_line 'delete allow 9000/tcp')" ]
+    [ -n "$(ufw_call_line 'delete allow out to 198.51.100.0/24 port 514 proto udp')" ]
+    [ "$(grep -c '^delete ' "$UFW_LOG")" -eq 4 ]
+    # ... wanted ones, SSH, the private ranges, outbound basics and
+    # operator rules are not.
+    [ -z "$(ufw_call_line 'delete allow 443/tcp')" ]
+    [ -z "$(ufw_call_line 'delete allow 22/tcp')" ]
+    [ -z "$(ufw_call_line 'delete allow 3000/tcp')" ]
+    [ -z "$(ufw_call_line 'delete allow 8080/tcp')" ]
+    [ -z "$(ufw_call_line 'delete allow from')" ]
+    [ -z "$(ufw_call_line 'delete allow out 80/tcp')" ]
+    [ -z "$(ufw_call_line 'delete allow out to 203.0.113.10')" ]
+    # Converged in place: no reset, no enable cycle, SSH still added first.
+    [ -z "$(ufw_call_line '--force reset')" ]
+    [ -z "$(ufw_call_line '--force enable')" ]
+    [ "$(ufw_call_line 'allow in 22/tcp')" -lt "$(ufw_call_line 'delete ')" ]
+}
+
+@test "configure-firewall: going back to defaults removes custom managed rules" {
+    cat >> "$UFW_ADDED" <<'EOF'
+ufw allow 22/tcp comment 'SSH'
+ufw allow 9000/tcp comment 'dockerHosting inbound'
+ufw allow out to 203.0.113.10 port 5432 proto tcp comment 'dockerHosting extra egress'
+EOF
+    echo "active" > "$UFW_STATE"
+    run_fw --force
+    [ "$status" -eq 0 ]
+    [ -n "$(ufw_call_line 'delete allow 9000/tcp')" ]
+    [ -n "$(ufw_call_line 'delete allow out to 203.0.113.10 port 5432 proto tcp')" ]
+    [ -n "$(ufw_call_line 'allow in 80/tcp comment HTTP')" ]
+}
+
+@test "configure-firewall: an SSH rule is never deleted, whatever its comment" {
+    cat >> "$UFW_ADDED" <<'EOF'
+ufw allow 22/tcp comment 'dockerHosting inbound'
+EOF
+    echo "active" > "$UFW_STATE"
+    DH_FIREWALL_INBOUND_PORTS=none run_fw --force
+    [ "$status" -eq 0 ]
+    [ -z "$(ufw_call_line 'delete')" ]
+}
+
+@test "configure-firewall: never calls read (safe under DH_NONINTERACTIVE=1)" {
+    ! grep -nE '(^|[^A-Za-z_])read([[:space:]]|$)' "$SCRIPTS_DIR/configure-firewall.sh"
+    DH_NONINTERACTIVE=1 run_fw < /dev/null
+    [ "$status" -eq 0 ]
 }
