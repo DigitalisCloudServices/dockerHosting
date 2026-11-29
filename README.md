@@ -43,6 +43,85 @@ sudo ./setup.sh
 
 > **Re-running on a server with nginx:** `setup.sh` detects an existing nginx install and prompts to migrate automatically (migrates site configs + SSL certs, uninstalls nginx) or skip.
 
+### Unattended setup (`--config`, `--non-interactive`)
+
+For provisioning scripts, `setup.sh` takes every answer from a config file
+and never prompts:
+
+```bash
+sudo ./setup.sh --config=/etc/dockerhosting.env --non-interactive \
+    --observability=newrelic --observability-key-file=/root/nr.key
+```
+
+**`--config=FILE` format.** One `KEY=VALUE` per line. The file is *parsed,
+never sourced or eval'd*: only lines that start `DH_<NAME>=` (fleet-wide) or
+`HOST_<host>_DH_<NAME>=` (one host) are used; comments, blank lines and any
+other keys (the same file may serve other tools) are ignored. The value is
+everything after the first `=`, taken literally — one pair of surrounding
+`"` or `'` quotes is stripped, nothing is expanded. `<host>` is
+`hostname -s`, lowercased, with every non-alphanumeric turned into `_`
+(`DH_HOSTNAME` in the environment overrides it, for testing).
+
+```bash
+# /etc/dockerhosting.env
+DH_SKIP=bootloader,usb,mfa
+DH_SSH_HARDEN=yes
+DH_SUDO_USER=deploy
+DH_EMAIL_TO=ops@example.com
+DH_SMTP_HOST=pmg.example.internal
+DH_SMTP_PORT=25
+DH_SMTP_AUTH=off
+DH_SMTP_TLS=off
+HOST_runner_03_DH_SSH_HARDEN=no   # only on host runner-03
+```
+
+**Precedence:** CLI flag > environment variable > `HOST_<host>_DH_<NAME>` >
+`DH_<NAME>`. Every `DH_*` value is exported to the step scripts. `sudo`
+resets the environment, so run as root (or use the file) when relying on
+environment variables.
+
+**Secrets are never read from the config file** (`DH_OBSERVABILITY_KEY` and
+`DH_SMTP_PASSWORD` there are ignored with a warning). Use files instead:
+`--observability-key-file=PATH` / `DH_OBSERVABILITY_KEY_FILE` and
+`DH_SMTP_PASSWORD_FILE`. Such a file must be owned by root with no
+group/other permissions (`chmod 600`); the first line is the secret.
+`install-observability.sh` still receives the key as a command-line argument,
+as with `--observability-key=`.
+
+**`--non-interactive`** (or `DH_NONINTERACTIVE=1`) never prompts: each question
+takes its answer from a key below or a safe default, and stdin is closed.
+`DEBIAN_FRONTEND=noninteractive` is exported. A question with no answer and
+no safe default stops the run *before any step runs*, naming the key.
+
+| Key | Equivalent / question | Non-interactive default |
+|-----|-----------------------|-------------------------|
+| `DH_SKIP` | `--skip=` | — |
+| `DH_FORCE` | `--force=` (`all` = `--force`) | — |
+| `DH_USERNS_REMAP` | `--userns-remap=` (`yes`/`no`) | harden-docker.sh decides |
+| `DH_OBSERVABILITY` | `--observability=` | off |
+| `DH_OBSERVABILITY_ENDPOINT` | `--observability-endpoint=` | — |
+| `DH_OBSERVABILITY_KEY_FILE` | `--observability-key-file=` | — |
+| `DH_ALLOW_NON_DEBIAN` | continue on a non-Debian OS | `no` (abort) |
+| `DH_REPO_UPDATE` | `git pull` an existing checkout | `yes` |
+| `DH_REPO_RECLONE` | re-clone a non-git directory | `no` |
+| `DH_EMAIL` | configure email | `yes` when the email keys are complete, else `no` |
+| `DH_BOOTLOADER` | GRUB password | `no`; `yes` is refused (needs a typed password) |
+| `DH_USB` | USB/removable-media hardening | `no` |
+| `DH_SUDO_USER` | existing user to add to the sudo group | none added |
+| `DH_SSH_HARDEN` | disable SSH password auth | **required** unless `ssh` is skipped; `yes` is refused at run time if no sudo user has an SSH key |
+| `DH_SSH_IGNORE_SOURCE_IP` | never-ban your SSH source IP in fail2ban | `no` |
+| `DH_SSH_IGNORE_PRIVATE_RANGES` | never-ban RFC1918 ranges | `no` |
+| `DH_MFA` | SSH TOTP second factor | `no` |
+| `DH_TRAEFIK_MIGRATE_NGINX` | nginx found: `1` migrate, `2` skip, `3` abort | **required** only when nginx is installed |
+| `DH_TRAEFIK_DASHBOARD_ACCESS` | port 8080: `blocked`, `any` or an IPv4/CIDR | `blocked` |
+| `DH_CLEANUP_PACKAGES` | `scripts/cleanup-packages.sh` confirmation | `no` |
+
+Answers are `yes`/`no` unless shown. A key that is set is used in interactive
+runs too (the question is not asked). Email keys are described under
+[Setup Email Notifications](#setup-email-notifications); the step scripts
+document their own keys (`DH_DOCKER_DATA_ROOT`, `DH_SHM_SIZE`,
+`DH_FIREWALL_INBOUND_PORTS`, …).
+
 ### 2. Deploy a New Site
 
 All sites use a GCS artifact pipeline. The server never touches git or GitHub — it only
@@ -369,6 +448,36 @@ You'll be prompted for:
 - SMTP port (default: 587)
 - SMTP credentials
 - TLS settings
+
+Or unattended, from the environment / `setup.sh --config` file:
+
+| Key | Meaning |
+|-----|---------|
+| `DH_EMAIL_TO` | recipient for root/system mail |
+| `DH_EMAIL_FROM` | From address (default: `DH_SMTP_USER`, or `root@<fqdn>` when auth is off) |
+| `DH_SMTP_HOST` | smarthost, hostname or IPv4 |
+| `DH_SMTP_PORT` | default `587` |
+| `DH_SMTP_AUTH` | `on` (default) or `off` — relay by source address, no user/password lines |
+| `DH_SMTP_USER` | required when auth is on |
+| `DH_SMTP_PASSWORD_FILE` | root-owned, mode 600 file holding the password (the password itself is never taken from the environment or config) |
+| `DH_SMTP_TLS` | `on` (default, TLS/STARTTLS) or `off` (`tls off`, `tls_starttls off`) |
+
+With `DH_EMAIL_TO`, `DH_SMTP_HOST` and either `DH_SMTP_AUTH=off` or
+`DH_SMTP_USER` + `DH_SMTP_PASSWORD_FILE` set, no questions are asked; with a
+partial set, only the missing answers are prompted for. With
+`DH_NONINTERACTIVE=1` an incomplete set exits non-zero, naming the missing
+keys, and writes nothing. Host, port and addresses are validated before
+anything is written; `/etc/msmtprc` is mode 600 root. An existing
+`/etc/msmtprc` is left alone unless `--force` is given, and `--force` with an
+unchanged configuration rewrites nothing.
+
+Example for a relay that accepts mail by source network on port 25 with no
+STARTTLS or AUTH (e.g. Proxmox Mail Gateway):
+
+```bash
+sudo DH_NONINTERACTIVE=1 DH_EMAIL_TO=ops@example.com DH_SMTP_HOST=pmg.example.internal \
+    DH_SMTP_PORT=25 DH_SMTP_AUTH=off DH_SMTP_TLS=off ./scripts/setup-email.sh
+```
 
 **Supported SMTP providers:**
 - Gmail (smtp.gmail.com:587) - use App Password

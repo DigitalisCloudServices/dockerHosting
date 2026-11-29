@@ -24,8 +24,10 @@ for _arg in "$@"; do
     esac
 done
 
-# Auto-elevate to root if not already running as root (except for --help)
-if [ "$EUID" -ne 0 ] && [ -z "${_help_requested:-}" ]; then
+# Auto-elevate to root if not already running as root (except for --help).
+# Skipped when the file is sourced (the bats tests source it to call the
+# option/config functions without running main).
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]] && [ "$EUID" -ne 0 ] && [ -z "${_help_requested:-}" ]; then
     echo "This script requires root privileges. Re-running with sudo..."
     exec sudo "$0" "$@"
 fi
@@ -91,8 +93,60 @@ Optional observability (opt-in, default OFF)
                               for testing local changes before pushing to the
                               remote (e.g. bind-mounted dev containers).
 
+UNATTENDED RUNS
+  --config=FILE               Read DH_* settings from FILE, one KEY=VALUE per
+                              line. FILE is parsed, never sourced or eval'd:
+                              only lines starting DH_<NAME>= or
+                              HOST_<host>_DH_<NAME>= are used; comments, blank
+                              lines and other keys are ignored. A value is
+                              everything after the first '=', taken literally
+                              (one pair of surrounding quotes is stripped).
+                              Precedence: CLI flag > environment variable >
+                              HOST_<host>_DH_<NAME> > DH_<NAME>, where <host> is
+                              `hostname -s` lowercased, non-alphanumerics -> '_'.
+                              Secrets are refused in FILE: use the *_FILE keys.
+  --non-interactive           Never prompt (same as DH_NONINTERACTIVE=1). Each
+                              question takes its answer from a DH_* key or a
+                              safe default; a question with neither stops the
+                              run before any step runs, naming the key.
+  --observability-key-file=PATH
+                              Read the observability key from the first line of
+                              PATH instead of the command line. PATH must be
+                              owned by root and have no group/other permissions.
+
+  Config keys (all optional unless marked):
+    DH_SKIP, DH_FORCE          as --skip= / --force= (DH_FORCE=all forces all)
+    DH_USERNS_REMAP            as --userns-remap= (yes|no)
+    DH_OBSERVABILITY, DH_OBSERVABILITY_ENDPOINT, DH_OBSERVABILITY_KEY_FILE
+                               as --observability= / -endpoint= / -key-file=
+  Prompt answers (yes|no unless shown)                 non-interactive default
+    DH_ALLOW_NON_DEBIAN          continue on a non-Debian OS   no (abort)
+    DH_REPO_UPDATE               git pull an existing checkout yes
+    DH_REPO_RECLONE              re-clone a non-git directory  no
+    DH_EMAIL                     configure email               yes if the email
+                                                               keys are complete
+    DH_BOOTLOADER                GRUB password                 no ('yes' refused:
+                                                               needs a typed password)
+    DH_USB                       USB/removable media hardening no
+    DH_SUDO_USER=<user>          add an existing user to sudo  none added
+    DH_SSH_HARDEN                disable SSH password auth     REQUIRED (unless
+                                                               the ssh step is skipped)
+    DH_SSH_IGNORE_SOURCE_IP      never-ban your SSH source IP  no
+    DH_SSH_IGNORE_PRIVATE_RANGES never-ban RFC1918 ranges      no
+    DH_MFA                       SSH TOTP second factor        no
+    DH_TRAEFIK_MIGRATE_NGINX     1|2|3 = migrate|skip|abort    REQUIRED only when
+                                                               nginx is installed
+    DH_TRAEFIK_DASHBOARD_ACCESS  blocked|any|<IPv4[/cidr]>     blocked
+  Email (scripts/setup-email.sh): DH_EMAIL_TO, DH_EMAIL_FROM, DH_SMTP_HOST,
+    DH_SMTP_PORT (587), DH_SMTP_AUTH (on|off), DH_SMTP_USER,
+    DH_SMTP_PASSWORD_FILE (root-only file), DH_SMTP_TLS (on|off)
+  Every DH_* value is exported to the step scripts, which read their own keys
+  (e.g. DH_DOCKER_DATA_ROOT, DH_SHM_SIZE, DH_FIREWALL_INBOUND_PORTS).
+  Note: `sudo` drops environment variables; run as root or use the file.
+
 EXAMPLES
   sudo ./setup.sh
+  sudo ./setup.sh --config=/etc/dockerhosting.env --non-interactive
   sudo ./setup.sh --observability=newrelic --observability-key=\$NR_KEY
   sudo ./setup.sh --observability=opentelemetry --observability-key="Bearer \$TOKEN" --observability-endpoint=https://otlp.example.com/otlp
   sudo ./setup.sh --force=traefik,firewall
@@ -106,6 +160,306 @@ _ts() { date -u +%Y-%m-%dT%H:%M:%SZ; }
 log_info() { echo -e "${GREEN}[INFO]${NC}  [$(_ts)] $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC}  [$(_ts)] $1"; }
 log_error() { echo -e "${RED}[ERROR]${NC} [$(_ts)] $1"; }
+
+# ── unattended configuration: --config / --non-interactive ──────────────────
+
+# Settings that hold secrets: never taken from a config file.
+DH_CONFIG_REFUSED_KEYS=" DH_OBSERVABILITY_KEY DH_SMTP_PASSWORD DH_HOSTNAME "
+
+# Every yes|no answer key; checked once, up front.
+DH_YESNO_KEYS="DH_ALLOW_NON_DEBIAN DH_REPO_UPDATE DH_REPO_RECLONE DH_EMAIL DH_BOOTLOADER DH_USB DH_SSH_HARDEN DH_SSH_IGNORE_SOURCE_IP DH_SSH_IGNORE_PRIVATE_RANGES DH_MFA DH_USERNS_REMAP"
+
+# Prints this host's tag for HOST_<tag>_DH_* keys: the short hostname
+# (DH_HOSTNAME overrides it), lowercased, non-alphanumerics turned into '_'.
+dh_host_tag() {
+    local h="${DH_HOSTNAME:-}"
+    [[ -n "$h" ]] || h="$(hostname -s 2> /dev/null || hostname)"
+    h="${h%%.*}"
+    printf '%s' "$h" | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9' '_'
+}
+
+# Loads DH_* settings from a KEY=VALUE file without sourcing or eval'ing it.
+# Fleet lines (DH_X=v) are applied first, then this host's HOST_<tag>_DH_X=v
+# lines; a variable already present in the environment is never replaced.
+# Usage: dh_load_config FILE
+dh_load_config() {
+    local file="$1" host line key value pass from_file=" " q
+    local re='^(DH_[A-Z0-9_]+)=(.*)$'
+    if [[ ! -f "$file" || ! -r "$file" ]]; then
+        log_error "--config file not found or not readable: $file"
+        exit 1
+    fi
+    host="$(dh_host_tag)"
+    for pass in fleet host; do
+        while IFS= read -r line || [[ -n "$line" ]]; do
+            line="${line%$'\r'}"
+            if [[ "$pass" == host ]]; then
+                [[ -n "$host" && "$line" == "HOST_${host}_DH_"* ]] || continue
+                line="${line#"HOST_${host}_"}"
+            fi
+            [[ "$line" =~ $re ]] || continue
+            key="${BASH_REMATCH[1]}"
+            value="${BASH_REMATCH[2]}"
+            if [[ "$DH_CONFIG_REFUSED_KEYS" == *" $key "* ]]; then
+                log_warn "Ignoring $key in $file: secrets and the host tag are not read from config files"
+                continue
+            fi
+            # The environment wins over the file.
+            if [[ -n "${!key+x}" && "$from_file" != *" $key "* ]]; then
+                continue
+            fi
+            # Strip one pair of surrounding quotes; the rest is literal.
+            if [[ ${#value} -ge 2 ]]; then
+                q="${value:0:1}"
+                if [[ ("$q" == '"' || "$q" == "'") && "${value: -1}" == "$q" ]]; then
+                    value="${value:1:${#value}-2}"
+                fi
+            fi
+            printf -v "$key" '%s' "$value"
+            export "${key?}"
+            from_file+="$key "
+        done < "$file"
+    done
+}
+
+# Fails unless KEY is unset/empty or one of the listed words.
+# Usage: dh_require_choice KEY word...
+dh_require_choice() {
+    local key="$1" val w
+    shift
+    val="${!key:-}"
+    [[ -z "$val" ]] && return 0
+    for w in "$@"; do
+        [[ "$val" == "$w" ]] && return 0
+    done
+    log_error "$key must be one of: $* (got '$val')"
+    exit 1
+}
+
+# Answers a yes/no question. A value in KEY wins; in non-interactive mode the
+# unattended default is used; otherwise the operator is asked as before.
+# Usage: dh_confirm KEY PROMPT INTERACTIVE_DEFAULT(yes|no) UNATTENDED_DEFAULT(yes|no)
+dh_confirm() {
+    local key="$1" prompt="$2" interactive_default="$3" unattended_default="$4" val
+    val="${!key:-}"
+    if [[ -n "$val" ]]; then
+        log_info "$key=$val (from config/environment)"
+        [[ "$val" == yes ]]
+        return
+    fi
+    if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        log_info "Non-interactive: $key not set, using default '$unattended_default'"
+        [[ "$unattended_default" == yes ]]
+        return
+    fi
+    read -p "$prompt" -n 1 -r
+    echo ""
+    if [[ "$interactive_default" == yes ]]; then
+        [[ ! $REPLY =~ ^[Nn]$ ]]
+    else
+        [[ $REPLY =~ ^[Yy]$ ]]
+    fi
+}
+
+# Prints the email keys still missing for an unattended scripts/setup-email.sh
+# run (nothing when the set is complete). Mirrors that script's own check.
+dh_email_missing_keys() {
+    local missing=()
+    [[ -n "${DH_EMAIL_TO:-}" ]] || missing+=(DH_EMAIL_TO)
+    [[ -n "${DH_SMTP_HOST:-}" ]] || missing+=(DH_SMTP_HOST)
+    if [[ "${DH_SMTP_AUTH:-on}" != off ]]; then
+        [[ -n "${DH_SMTP_USER:-}" ]] || missing+=(DH_SMTP_USER)
+        [[ -n "${DH_SMTP_PASSWORD_FILE:-}" ]] || missing+=(DH_SMTP_PASSWORD_FILE)
+    fi
+    [[ ${#missing[@]} -eq 0 ]] || echo "${missing[*]}"
+}
+
+# Prints "<uid> <octal mode>" for FILE (GNU stat first, then BSD).
+_dh_owner_mode() {
+    stat -c '%u %a' "$1" 2> /dev/null || stat -f '%u %Lp' "$1"
+}
+
+# Reads the observability key from the first line of FILE into OBS_KEY.
+# FILE must be a regular file owned by the user running setup.sh (root in
+# production) with no group/other permission bits. The key is never logged.
+dh_read_key_file() {
+    local file="$1" owner mode
+    if [[ ! -f "$file" || -L "$file" ]]; then
+        log_error "Observability key file is not a regular file: $file"
+        exit 1
+    fi
+    read -r owner mode <<< "$(_dh_owner_mode "$file")"
+    if [[ "$owner" != "$EUID" ]]; then
+        log_error "Refusing observability key file $file: must be owned by root (uid $EUID), owner is uid $owner"
+        exit 1
+    fi
+    if [[ $((8#$mode & 8#077)) -ne 0 ]]; then
+        log_error "Refusing observability key file $file: mode $mode allows group/other access (use chmod 600)"
+        exit 1
+    fi
+    OBS_KEY=""
+    IFS= read -r OBS_KEY < "$file" || true
+    OBS_KEY="${OBS_KEY%$'\r'}"
+    if [[ -z "$OBS_KEY" ]]; then
+        log_error "Observability key file is empty: $file"
+        exit 1
+    fi
+}
+
+# Parses the command line, loads --config, applies the DH_* mapped keys
+# where no CLI flag was given, and validates every answer value. Sets the
+# globals run_full_setup uses. Usage: dh_configure "$@"
+dh_configure() {
+    FORCE_ALL=false
+    FORCE_STEPS=""
+    SKIP_STEPS=""
+    OBS_PROVIDER=""
+    OBS_KEY=""
+    OBS_KEY_FILE=""
+    OBS_ENDPOINT=""
+    USERNS_REMAP_ARG=""
+    local config_file="" cli_force=false cli_skip=false cli_key=false arg
+    for arg in "$@"; do
+        case "$arg" in
+            --force) FORCE_ALL=true cli_force=true ;;
+            --force=*) FORCE_STEPS="${arg#*=}" cli_force=true ;;
+            --skip=*) SKIP_STEPS="${arg#*=}" cli_skip=true ;;
+            --userns-remap=*) USERNS_REMAP_ARG="$arg" ;;
+            --observability=*) OBS_PROVIDER="${arg#*=}" ;;
+            --observability-key=*) OBS_KEY="${arg#*=}" cli_key=true ;;
+            --observability-key-file=*) OBS_KEY_FILE="${arg#*=}" ;;
+            --observability-endpoint=*) OBS_ENDPOINT="${arg#*=}" ;;
+            --newrelic) OBS_PROVIDER="newrelic" ;;
+            --newrelic-key=*) OBS_KEY="${arg#*=}" cli_key=true ;;
+            --config=*) config_file="${arg#*=}" ;;
+            --non-interactive) DH_NONINTERACTIVE=1 ;;
+        esac
+    done
+
+    [[ -n "$config_file" ]] && dh_load_config "$config_file"
+
+    case "${DH_NONINTERACTIVE:-}" in
+        1 | yes | true)
+            DH_NONINTERACTIVE=1
+            export DH_NONINTERACTIVE DEBIAN_FRONTEND=noninteractive
+            ;;
+        "" | 0 | no | false) unset DH_NONINTERACTIVE ;;
+        *)
+            log_error "DH_NONINTERACTIVE must be 1 or 0 (got '$DH_NONINTERACTIVE')"
+            exit 1
+            ;;
+    esac
+
+    local key
+    for key in $DH_YESNO_KEYS; do
+        dh_require_choice "$key" yes no
+    done
+    dh_require_choice DH_TRAEFIK_MIGRATE_NGINX 1 2 3 yes no abort
+    if [[ -n "${DH_TRAEFIK_DASHBOARD_ACCESS:-}" && "$DH_TRAEFIK_DASHBOARD_ACCESS" != blocked &&
+        "$DH_TRAEFIK_DASHBOARD_ACCESS" != any &&
+        ! "$DH_TRAEFIK_DASHBOARD_ACCESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
+        log_error "DH_TRAEFIK_DASHBOARD_ACCESS must be blocked, any or an IPv4 address/CIDR"
+        exit 1
+    fi
+
+    # Mapped keys: a CLI flag beats the config/environment value.
+    if [[ "$cli_force" == false && -n "${DH_FORCE:-}" ]]; then
+        if [[ "$DH_FORCE" == all ]]; then FORCE_ALL=true; else FORCE_STEPS="$DH_FORCE"; fi
+    fi
+    [[ "$cli_skip" == false && -n "${DH_SKIP:-}" ]] && SKIP_STEPS="$DH_SKIP"
+    [[ -z "$USERNS_REMAP_ARG" && -n "${DH_USERNS_REMAP:-}" ]] && USERNS_REMAP_ARG="--userns-remap=$DH_USERNS_REMAP"
+    if [[ -z "$OBS_PROVIDER" && -n "${DH_OBSERVABILITY:-}" ]]; then
+        if [[ ! "$DH_OBSERVABILITY" =~ ^[a-z0-9_-]+$ ]]; then
+            log_error "DH_OBSERVABILITY must be a provider name such as newrelic or opentelemetry"
+            exit 1
+        fi
+        OBS_PROVIDER="$DH_OBSERVABILITY"
+    fi
+    [[ -z "$OBS_ENDPOINT" && -n "${DH_OBSERVABILITY_ENDPOINT:-}" ]] && OBS_ENDPOINT="$DH_OBSERVABILITY_ENDPOINT"
+    if [[ -n "$OBS_KEY_FILE" && "$cli_key" == true ]]; then
+        log_error "Use either --observability-key= or --observability-key-file=, not both"
+        exit 1
+    fi
+    [[ -z "$OBS_KEY_FILE" && "$cli_key" == false ]] && OBS_KEY_FILE="${DH_OBSERVABILITY_KEY_FILE:-}"
+    return 0
+}
+
+# Checks, before any step runs, that every answer the run will need is
+# available, and reads the observability key file. Usage: dh_preflight
+dh_preflight() {
+    [[ -n "$OBS_KEY_FILE" ]] && dh_read_key_file "$OBS_KEY_FILE"
+
+    # If a key was given but no provider, default to newrelic (back-compat
+    # with --newrelic-key=... alone). If a provider was given but no key,
+    # fail fast — observability install would error anyway.
+    if [[ -z "$OBS_PROVIDER" && -n "$OBS_KEY" ]]; then
+        OBS_PROVIDER="newrelic"
+    fi
+    if [[ -n "$OBS_PROVIDER" && -z "$OBS_KEY" ]]; then
+        log_error "--observability=$OBS_PROVIDER requires --observability-key=<key> or --observability-key-file=<path>"
+        exit 1
+    fi
+    if [[ "$OBS_PROVIDER" == "opentelemetry" && -z "$OBS_ENDPOINT" ]]; then
+        log_error "--observability=opentelemetry requires --observability-endpoint=<url>"
+        exit 1
+    fi
+
+    if [[ -n "${DH_SUDO_USER:-}" ]] && ! _step_skipped ssh; then
+        if [[ ! "$DH_SUDO_USER" =~ ^[a-z_][a-z0-9_-]*$ ]] || ! id "$DH_SUDO_USER" &> /dev/null; then
+            log_error "DH_SUDO_USER: user '$DH_SUDO_USER' does not exist"
+            exit 1
+        fi
+    fi
+
+    [[ "${DH_NONINTERACTIVE:-}" == 1 ]] || return 0
+
+    local missing=() email_missing
+    if ! _step_skipped ssh && [[ -z "${DH_SSH_HARDEN:-}" ]]; then
+        missing+=("DH_SSH_HARDEN (yes|no: disable SSH password logins)")
+    fi
+    if ! _step_skipped bootloader && [[ "${DH_BOOTLOADER:-}" == yes ]]; then
+        log_error "DH_BOOTLOADER=yes needs a GRUB password typed at the console; set DH_BOOTLOADER=no or run interactively"
+        exit 1
+    fi
+    if ! _step_skipped email && [[ "${DH_EMAIL:-}" == yes ]]; then
+        email_missing="$(dh_email_missing_keys)"
+        [[ -n "$email_missing" ]] && missing+=("$email_missing (DH_EMAIL=yes)")
+    fi
+    if ! _step_skipped traefik && [[ -z "${DH_TRAEFIK_MIGRATE_NGINX:-}${MIGRATE_NGINX:-}" ]] &&
+        dpkg -l nginx 2> /dev/null | grep -q "^ii"; then
+        missing+=("DH_TRAEFIK_MIGRATE_NGINX (nginx is installed: 1=migrate, 2=skip, 3=abort)")
+    fi
+    if [[ ${#missing[@]} -gt 0 ]]; then
+        log_error "Non-interactive mode: no answer and no safe default for:"
+        local m
+        for m in "${missing[@]}"; do
+            log_error "  $m"
+        done
+        log_error "Set these in the --config file or the environment. Nothing has been changed."
+        exit 1
+    fi
+}
+
+# Returns true if a given step name should be forced
+_step_forced() {
+    local step="$1"
+    [[ "$FORCE_ALL" == true ]] && return 0
+    [[ -n "$FORCE_STEPS" ]] && printf '%s\n' "$FORCE_STEPS" | grep -qE "(^|,)${step}(,|$)" && return 0
+    return 1
+}
+
+# Returns true if a given step name should be skipped
+_step_skipped() {
+    local step="$1"
+    [[ -n "$SKIP_STEPS" ]] && printf '%s\n' "$SKIP_STEPS" | grep -qE "(^|,)${step}(,|$)" && return 0
+    return 1
+}
+
+# Builds the --force flag string for a subscript if the step is forced
+_flag() {
+    local step="$1"
+    _step_forced "$step" && echo "--force" || echo ""
+}
 
 # Check if running as root
 check_root() {
@@ -138,9 +492,7 @@ check_os() {
 
     if [ "$ID" != "debian" ]; then
         log_warn "This script is designed for Debian. Detected: $ID"
-        read -p "Continue anyway? (y/N) " -n 1 -r
-        echo
-        if [[ ! $REPLY =~ ^[Yy]$ ]]; then
+        if ! dh_confirm DH_ALLOW_NON_DEBIAN "Continue anyway? (y/N) " no no; then
             exit 1
         fi
     fi
@@ -172,6 +524,23 @@ setup_sudo_user() {
         echo "$available_users" | while read -r u; do echo "  - $u"; done
     fi
 
+    local username="${DH_SUDO_USER:-}"
+    if [[ -n "$username" ]]; then
+        # Checked to exist by dh_preflight; re-checked here before usermod.
+        if ! id "$username" &> /dev/null; then
+            log_error "DH_SUDO_USER: user '$username' does not exist"
+            exit 1
+        fi
+        log_info "DH_SUDO_USER=$username (from config/environment)"
+        usermod -aG sudo "$username"
+        log_info "User '$username' added to the sudo group"
+        return 0
+    fi
+    if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        log_info "Non-interactive: DH_SUDO_USER not set, no user added to the sudo group"
+        return 0
+    fi
+
     echo ""
     read -p "Add a user to the sudo group? (y/N) " -n 1 -r
     echo
@@ -180,7 +549,6 @@ setup_sudo_user() {
         return 0
     fi
 
-    local username
     while true; do
         read -rp "Enter username to add to sudo group: " username
         if [ -z "$username" ]; then
@@ -216,9 +584,7 @@ clone_repository() {
 
         # Check if it's a git repository
         if [ -d "$DOCKERHOSTING_DIR/.git" ]; then
-            read -p "Update existing repository? (Y/n) " -n 1 -r
-            echo
-            if [[ ! $REPLY =~ ^[Nn]$ ]]; then
+            if dh_confirm DH_REPO_UPDATE "Update existing repository? (Y/n) " yes yes; then
                 log_info "Updating repository..."
                 cd "$DOCKERHOSTING_DIR"
                 if git pull; then
@@ -236,9 +602,7 @@ clone_repository() {
             fi
         else
             # Not a git repo, offer to remove and re-clone
-            read -p "Remove and re-clone? (y/N) " -n 1 -r
-            echo
-            if [[ $REPLY =~ ^[Yy]$ ]]; then
+            if dh_confirm DH_REPO_RECLONE "Remove and re-clone? (y/N) " no no; then
                 rm -rf "$DOCKERHOSTING_DIR"
             else
                 log_info "Using existing directory"
@@ -269,7 +633,7 @@ confirm_ssh_keys_before_hardening() {
     echo ""
 
     # Collect users in the sudo group
-    local sudo_users=()
+    local sudo_users=() keyed=0
     while IFS= read -r u; do
         sudo_users+=("$u")
     done < <(getent group sudo 2> /dev/null | cut -d: -f4 | tr ',' '\n' | grep -v '^$' || true)
@@ -287,6 +651,7 @@ confirm_ssh_keys_before_hardening() {
                 local key_count
                 key_count=$(grep -cE '^(ssh-|ecdsa-|sk-)' "$auth_keys")
                 echo -e "  ${GREEN}✓${NC} $u — $key_count key(s) in $auth_keys"
+                keyed=$((keyed + 1))
             else
                 echo -e "  ${RED}✗${NC} $u — NO authorized_keys found at $auth_keys"
             fi
@@ -294,6 +659,25 @@ confirm_ssh_keys_before_hardening() {
     fi
 
     echo ""
+    case "${DH_SSH_HARDEN:-}" in
+        no)
+            log_warn "SSH hardening skipped — DH_SSH_HARDEN=no"
+            return 1
+            ;;
+        yes)
+            if [ "$keyed" -eq 0 ]; then
+                log_error "DH_SSH_HARDEN=yes but no sudo user has an SSH key — refusing to disable password auth"
+                return 1
+            fi
+            log_info "DH_SSH_HARDEN=yes (from config/environment) — $keyed sudo user(s) have SSH keys"
+            return 0
+            ;;
+    esac
+    if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        # dh_preflight stops the run before this; never prompt regardless.
+        log_error "Non-interactive: DH_SSH_HARDEN not set — skipping SSH hardening"
+        return 1
+    fi
     log_warn "Have you confirmed SSH key access works in a SEPARATE terminal? (type 'yes' to proceed)"
     read -rp "> " confirm
     echo
@@ -305,7 +689,7 @@ confirm_ssh_keys_before_hardening() {
 }
 
 # Run full setup from repository
-# Usage: run_full_setup [--force[=step1,step2,...]]
+# Usage: run_full_setup  (after dh_configure "$@" and dh_preflight)
 #   --force            force-run every step even if already configured
 #   --force=docker     force only the named step(s); comma-separated
 #   Valid step names: fstab, packages, docker, traefik, firewall, kernel, audit,
@@ -316,63 +700,8 @@ run_full_setup() {
     log_info "Running full setup from repository scripts..."
     echo ""
 
-    # Parse --force / --force=steps / --skip=steps and observability flags
-    local FORCE_ALL=false
-    local FORCE_STEPS=""
-    local SKIP_STEPS=""
-    local OBS_PROVIDER=""
-    local OBS_KEY=""
-    local OBS_ENDPOINT=""
-    local USERNS_REMAP_ARG=""
-    for arg in "$@"; do
-        case "$arg" in
-            --force) FORCE_ALL=true ;;
-            --force=*) FORCE_STEPS="${arg#*=}" ;;
-            --skip=*) SKIP_STEPS="${arg#*=}" ;;
-            --userns-remap=*) USERNS_REMAP_ARG="$arg" ;;
-            --observability=*) OBS_PROVIDER="${arg#*=}" ;;
-            --observability-key=*) OBS_KEY="${arg#*=}" ;;
-            --observability-endpoint=*) OBS_ENDPOINT="${arg#*=}" ;;
-            --newrelic) OBS_PROVIDER="newrelic" ;;
-            --newrelic-key=*) OBS_KEY="${arg#*=}" ;;
-        esac
-    done
-
-    # If a key was given but no provider, default to newrelic (back-compat
-    # with --newrelic-key=... alone). If a provider was given but no key,
-    # fail fast — observability install would error anyway.
-    if [[ -z "$OBS_PROVIDER" && -n "$OBS_KEY" ]]; then
-        OBS_PROVIDER="newrelic"
-    fi
-    if [[ -n "$OBS_PROVIDER" && -z "$OBS_KEY" ]]; then
-        log_error "--observability=$OBS_PROVIDER requires --observability-key=<key>"
-        exit 1
-    fi
-    if [[ "$OBS_PROVIDER" == "opentelemetry" && -z "$OBS_ENDPOINT" ]]; then
-        log_error "--observability=opentelemetry requires --observability-endpoint=<url>"
-        exit 1
-    fi
-
-    # Returns true if a given step name should be forced
-    _step_forced() {
-        local step="$1"
-        [[ "$FORCE_ALL" == true ]] && return 0
-        [[ -n "$FORCE_STEPS" ]] && echo "$FORCE_STEPS" | grep -qE "(^|,)${step}(,|$)" && return 0
-        return 1
-    }
-
-    # Returns true if a given step name should be skipped
-    _step_skipped() {
-        local step="$1"
-        [[ -n "$SKIP_STEPS" ]] && echo "$SKIP_STEPS" | grep -qE "(^|,)${step}(,|$)" && return 0
-        return 1
-    }
-
-    # Builds the --force flag string for a subscript if the step is forced
-    _flag() {
-        local step="$1"
-        _step_forced "$step" && echo "--force" || echo ""
-    }
+    # Options, config and preflight checks were handled by dh_configure and
+    # dh_preflight (see main); the FORCE_*/SKIP_STEPS/OBS_* globals are set.
 
     cd "$DOCKERHOSTING_DIR"
 
@@ -501,9 +830,12 @@ run_full_setup() {
     if ! _step_skipped "email" && [ -f "$DOCKERHOSTING_DIR/scripts/setup-email.sh" ]; then
         echo ""
         log_warn "Email notifications allow the system to send alerts, security notifications, and cron output."
-        read -p "Configure email notifications? (y/N) " -n 1 -r
-        echo ""
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
+        if [[ -z "${DH_EMAIL:-}" && -z "$(dh_email_missing_keys)" ]]; then
+            # A complete set of email keys is an answer in itself.
+            log_info "Email keys are complete — configuring email (set DH_EMAIL=no to skip)"
+            DH_EMAIL=yes
+        fi
+        if dh_confirm DH_EMAIL "Configure email notifications? (y/N) " no no; then
             # shellcheck disable=SC2046
             bash "$DOCKERHOSTING_DIR/scripts/setup-email.sh" $(_flag email)
         else
@@ -516,9 +848,7 @@ run_full_setup() {
         echo ""
         log_warn "GRUB bootloader hardening prevents console/single-user-mode bypass (CIS 1.4)."
         log_warn "Requires remembering a GRUB password — recovery without it needs a rescue disk."
-        read -p "Harden GRUB bootloader? (y/N) " -n 1 -r
-        echo ""
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
+        if dh_confirm DH_BOOTLOADER "Harden GRUB bootloader? (y/N) " no no; then
             # shellcheck disable=SC2046
             bash "$DOCKERHOSTING_DIR/scripts/harden-bootloader.sh" $(_flag bootloader)
         else
@@ -532,9 +862,7 @@ run_full_setup() {
         log_warn "USB hardening blacklists usb-storage, FireWire, and Thunderbolt kernel modules (CIS L2)."
         log_warn "Safe to enable on VMs. On bare-metal, confirm USB input devices are not the only keyboard/mouse."
         log_warn "A reboot is required for the blacklist to take full effect."
-        read -p "Apply USB/removable media hardening? (y/N) " -n 1 -r
-        echo ""
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
+        if dh_confirm DH_USB "Apply USB/removable media hardening? (y/N) " no no; then
             # shellcheck disable=SC2046
             bash "$DOCKERHOSTING_DIR/scripts/harden-usb.sh" $(_flag usb)
         else
@@ -581,9 +909,7 @@ run_full_setup() {
                     echo ""
                     log_warn "Your current source IP is ${source_ip} (public)."
                     log_warn "Without whitelisting it, a misconfigured client (wrong username, key mismatch, etc.) can lock you out via fail2ban — maxretry is 3."
-                    read -p "Add ${source_ip} to fail2ban's never-ban list? (Y/n) " -n 1 -r
-                    echo ""
-                    if [[ ! "$REPLY" =~ ^[Nn]$ ]]; then
+                    if dh_confirm DH_SSH_IGNORE_SOURCE_IP "Add ${source_ip} to fail2ban's never-ban list? (Y/n) " yes no; then
                         HARDEN_IGNORE_FLAGS+=("--ignore-ip" "$source_ip")
                         log_info "Will whitelist ${source_ip}"
                     fi
@@ -591,9 +917,7 @@ run_full_setup() {
             fi
 
             echo ""
-            read -p "Whitelist RFC1918 private ranges (10/8, 172.16/12, 192.168/16) so internal admin hosts can never be banned? (y/N) " -n 1 -r
-            echo ""
-            if [[ "$REPLY" =~ ^[Yy]$ ]]; then
+            if dh_confirm DH_SSH_IGNORE_PRIVATE_RANGES "Whitelist RFC1918 private ranges (10/8, 172.16/12, 192.168/16) so internal admin hosts can never be banned? (y/N) " no no; then
                 HARDEN_IGNORE_FLAGS+=("--ignore-private-ranges")
                 log_info "Will whitelist 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16"
             fi
@@ -608,9 +932,7 @@ run_full_setup() {
         echo ""
         log_warn "SSH MFA adds a TOTP second factor to every SSH login (ISO A.8.5)."
         log_warn "Each user must run 'google-authenticator' after setup or they will be locked out."
-        read -p "Configure SSH MFA (TOTP)? (y/N) " -n 1 -r
-        echo ""
-        if [[ $REPLY =~ ^[Yy]$ ]]; then
+        if dh_confirm DH_MFA "Configure SSH MFA (TOTP)? (y/N) " no no; then
             # shellcheck disable=SC2046
             bash "$DOCKERHOSTING_DIR/scripts/setup-ssh-mfa.sh" $(_flag mfa)
         else
@@ -642,6 +964,13 @@ main() {
 
     display_banner
     check_root
+
+    # Options and --config (no prompts, no mutations)
+    dh_configure "$@"
+    if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        log_info "Non-interactive mode: no prompts; answers come from DH_* keys or safe defaults"
+        exec < /dev/null
+    fi
 
     # --local-dir: use a pre-existing local directory; skip clone/pull entirely
     for arg in "$@"; do
@@ -682,6 +1011,9 @@ main() {
         fi
     done
 
+    # Every answer the run needs is known before anything changes
+    dh_preflight
+
     check_os
 
     log_info "Starting server setup..."
@@ -702,7 +1034,7 @@ main() {
     fi
 
     # Step 3: Run full setup from repository (forward --force / --force=steps)
-    run_full_setup "$@"
+    run_full_setup
 
     # Final messages
     echo ""
@@ -762,5 +1094,7 @@ main() {
     echo ""
 }
 
-# Run main function
-main "$@"
+# Run main function (not when sourced by the tests)
+if [[ "${BASH_SOURCE[0]:-$0}" == "$0" ]]; then
+    main "$@"
+fi

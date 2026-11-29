@@ -195,7 +195,11 @@ check_nginx_migration() {
     echo "    3) Abort"
     echo ""
 
-    local choice="${MIGRATE_NGINX:-}"
+    local choice="${MIGRATE_NGINX:-${DH_TRAEFIK_MIGRATE_NGINX:-}}"
+    if [[ -z "$choice" && "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        log_error "Non-interactive: nginx is installed — set DH_TRAEFIK_MIGRATE_NGINX=1 (migrate), 2 (skip) or 3 (abort)"
+        exit 1
+    fi
     if [[ -z "$choice" ]]; then
         read -r -p "Choice [1/2/3]: " choice
     fi
@@ -277,14 +281,35 @@ prompt_firewall_8080() {
     echo "    2) Allow from anywhere (not recommended)"
     echo "    3) Leave blocked (access via SSH tunnel: ssh -L 8080:localhost:8080 user@server)"
     echo ""
-    local choice
-    read -r -p "Choice [1/2/3]: " choice
-    echo
+    # DH_TRAEFIK_DASHBOARD_ACCESS answers up front: blocked | any | <IPv4[/cidr]>.
+    # Non-interactive default: blocked.
+    local choice src_ip=""
+    case "${DH_TRAEFIK_DASHBOARD_ACCESS:-}" in
+        any) choice=2 ;;
+        blocked) choice=3 ;;
+        "")
+            if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+                choice=3
+            else
+                read -r -p "Choice [1/2/3]: " choice
+                echo
+            fi
+            ;;
+        *)
+            if [[ ! "$DH_TRAEFIK_DASHBOARD_ACCESS" =~ ^[0-9]{1,3}(\.[0-9]{1,3}){3}(/[0-9]{1,2})?$ ]]; then
+                log_error "DH_TRAEFIK_DASHBOARD_ACCESS must be blocked, any or an IPv4 address/CIDR"
+                exit 1
+            fi
+            choice=1
+            src_ip="$DH_TRAEFIK_DASHBOARD_ACCESS"
+            ;;
+    esac
     case "$choice" in
         1)
-            local src_ip
-            read -r -p "Source IP address to allow: " src_ip
-            echo
+            if [[ -z "$src_ip" ]]; then
+                read -r -p "Source IP address to allow: " src_ip
+                echo
+            fi
             if [[ -z "$src_ip" ]]; then
                 log_warn "No IP entered — leaving port 8080 blocked."
             else

@@ -54,8 +54,15 @@ echo ""
 log_warn "NVM (Node Version Manager) will be removed from user home directories if found"
 echo ""
 
-read -p "Do you want to continue? (y/N) " -n 1 -r
-echo
+# DH_CLEANUP_PACKAGES=yes answers up front; DH_NONINTERACTIVE=1 defaults to no.
+if [[ -n "${DH_CLEANUP_PACKAGES:-}" ]]; then
+    [[ "$DH_CLEANUP_PACKAGES" == yes ]] && REPLY=y || REPLY=n
+elif [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+    REPLY=n
+else
+    read -p "Do you want to continue? (y/N) " -n 1 -r
+    echo
+fi
 if [[ ! $REPLY =~ ^[Yy]$ ]]; then
     log_info "Cleanup cancelled"
     exit 0

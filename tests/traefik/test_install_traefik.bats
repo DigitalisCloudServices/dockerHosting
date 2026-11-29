@@ -370,6 +370,54 @@ EOF
     [ "$status" -eq 0 ]
 }
 
+@test "check_nginx_migration: DH_TRAEFIK_MIGRATE_NGINX answers the prompt" {
+    create_mock_with_body "dpkg" \
+        'echo "ii  nginx   1.24.0-1  all  desc"; exit 0'
+    MIGRATE_NGINX=""
+    DH_TRAEFIK_MIGRATE_NGINX="2"
+    run check_nginx_migration < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"Leaving nginx in place"* ]]
+}
+
+@test "check_nginx_migration: non-interactive with no answer fails naming the key" {
+    create_mock_with_body "dpkg" \
+        'echo "ii  nginx   1.24.0-1  all  desc"; exit 0'
+    MIGRATE_NGINX=""
+    DH_NONINTERACTIVE=1
+    run check_nginx_migration < /dev/null
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"DH_TRAEFIK_MIGRATE_NGINX"* ]]
+}
+
+# ── prompt_firewall_8080: unattended answers ─────────────────────────────────
+
+@test "prompt_firewall_8080: non-interactive default leaves 8080 blocked" {
+    create_mock_with_body "ufw" '[[ "$1" == status ]] && { echo "Status: active"; exit 0; }
+echo "$*" >> "'"$BATS_TEST_TMPDIR"'/ufw.log"'
+    DH_NONINTERACTIVE=1
+    run prompt_firewall_8080 < /dev/null
+    [ "$status" -eq 0 ]
+    [ ! -e "$BATS_TEST_TMPDIR/ufw.log" ]
+}
+
+@test "prompt_firewall_8080: DH_TRAEFIK_DASHBOARD_ACCESS=<ip> allows that source only" {
+    create_mock_with_body "ufw" '[[ "$1" == status ]] && { echo "Status: active"; exit 0; }
+echo "$*" >> "'"$BATS_TEST_TMPDIR"'/ufw.log"'
+    DH_TRAEFIK_DASHBOARD_ACCESS=10.0.0.9
+    run prompt_firewall_8080 < /dev/null
+    [ "$status" -eq 0 ]
+    grep -q "allow from 10.0.0.9 to any port 8080" "$BATS_TEST_TMPDIR/ufw.log"
+}
+
+@test "prompt_firewall_8080: invalid DH_TRAEFIK_DASHBOARD_ACCESS is rejected" {
+    create_mock_with_body "ufw" '[[ "$1" == status ]] && { echo "Status: active"; exit 0; }
+exit 0'
+    DH_TRAEFIK_DASHBOARD_ACCESS='1.2.3.4; reboot'
+    run prompt_firewall_8080 < /dev/null
+    [ "$status" -eq 1 ]
+}
+
 # ── render_traefik_config: Cloudflare trustedIPs injection ───────────────────
 
 @test "render_traefik_config: marker is fully replaced, no placeholder left" {

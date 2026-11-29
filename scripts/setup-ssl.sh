@@ -44,8 +44,12 @@ if [ "$USE_LETSENCRYPT" == "--letsencrypt" ]; then
 
     # Check if port 80 is accessible
     echo "[WARN] Ensure port 80 is accessible from the internet for Let's Encrypt validation"
-    read -p "Continue with Let's Encrypt? (y/N) " -n 1 -r
-    echo
+    if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+        REPLY=n # unattended default: do not request a certificate
+    else
+        read -p "Continue with Let's Encrypt? (y/N) " -n 1 -r
+        echo
+    fi
     if [[ ! $REPLY =~ ^[Yy]$ ]]; then
         echo "[INFO] Cancelled"
         exit 0
@@ -87,8 +91,12 @@ else
     # Check if certificates already exist
     if [ -f "$SITE_CERT_DIR/fullchain.pem" ] && [ -f "$SITE_CERT_DIR/privkey.pem" ]; then
         echo "[WARN] Certificates already exist for $SITE_NAME"
-        read -p "Regenerate certificates? (y/N) " -n 1 -r
-        echo
+        if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+            REPLY=n # unattended default: keep the existing certificates
+        else
+            read -p "Regenerate certificates? (y/N) " -n 1 -r
+            echo
+        fi
         if [[ ! $REPLY =~ ^[Yy]$ ]]; then
             echo "[INFO] Using existing certificates"
             exit 0
