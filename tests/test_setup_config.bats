@@ -15,6 +15,25 @@ setup() {
         unset "$v"
     done
     export DH_HOSTNAME=runner-03.example.com
+    # Hermetic package state: GitHub's Ubuntu runners ship nginx, which makes
+    # the non-interactive preflight (rightly) demand DH_TRAEFIK_MIGRATE_NGINX.
+    create_mock_with_body "dpkg" 'exit 1'
+}
+
+# _status_is N / _status_not N — assert $status, printing $output on failure
+_status_is() {
+    [ "$status" -eq "$1" ] || {
+        echo "expected status $1, got $status; output:"
+        echo "$output"
+        return 1
+    }
+}
+_status_not() {
+    [ "$status" -ne "$1" ] || {
+        echo "expected status other than $1; output:"
+        echo "$output"
+        return 1
+    }
 }
 
 teardown() {
@@ -70,7 +89,7 @@ DH_BAZ=a=b=\${HOME}
 EOF
     mkdir "$T/keep"
     run _drive 'dh_configure --config="$1"; printf "%s\n" "$DH_SKIP" "$SKIP_STEPS" "$DH_FORCE" "$FORCE_STEPS" "$DH_FOO" "$DH_BAR" "$DH_BAZ"; bash -c "printf %s\\\\n \"\$DH_FOO\""' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ "${lines[0]}" = "\$(touch $T/pwned1)" ]
     [ "${lines[1]}" = "\$(touch $T/pwned1)" ]
     [ "${lines[2]}" = "\`touch $T/pwned2\`" ]
@@ -91,7 +110,7 @@ DH_SKIP=\$(touch $T/pwned1),ssh
 DH_FORCE=\`touch $T/pwned2\`;docker
 EOF
     run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\"; dh_preflight; run_full_setup" < /dev/null
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ ! -e "$T/pwned1" ] && [ ! -e "$T/pwned2" ]
     grep -q '^install-docker $' "$STEP_LOG"
     ! grep -q '^harden-ssh' "$STEP_LOG"
@@ -116,7 +135,7 @@ DH_CRLF=crlf
 EOF
     printf 'DH_CRLF=crlf\r\n' >> "$CFG"
     run _drive 'dh_configure --config="$1"; printf "%s|" "${DH_COMMENTED-unset}" "$PATH" "${RUNNER_TOKEN-unset}" "${DH_EXPORTED-unset}" "${DH_INDENTED-unset}" "${dh_lower-unset}" "${DH_lower-unset}" "$DH_OK" "$DH_QUOTED" "$DH_DQUOTED" "$DH_HALF" "$DH_CRLF"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [[ "$output" == "unset|"*"|unset|unset|unset|unset|unset|1|single quoted|double quoted|\"not stripped|crlf|" ]]
     [[ "$output" != *"/nonexistent"* ]]
 }
@@ -128,7 +147,7 @@ DH_SMTP_PASSWORD=topsecret-pw
 DH_HOSTNAME=elsewhere
 EOF
     run _drive 'dh_configure --config="$1"; printf "[%s|%s|%s]\n" "${DH_OBSERVABILITY_KEY-unset}" "${DH_SMTP_PASSWORD-unset}" "$DH_HOSTNAME"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [[ "$output" == *"[unset|unset|runner-03.example.com]"* ]]
     [[ "$output" == *"Ignoring DH_OBSERVABILITY_KEY"* ]]
     [[ "$output" != *"topsecret"* ]]
@@ -141,7 +160,7 @@ HOST_runner_03_DH_SKIP=from-host-line
 DH_USB=yes
 EOF
     DH_SKIP=from-env run _drive 'dh_configure --config="$1"; echo "$DH_SKIP|$SKIP_STEPS|$DH_USB"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ "${lines[${#lines[@]}-1]}" = "from-env|from-env|yes" ]
 }
 
@@ -154,7 +173,7 @@ HOST_runner_DH_MFA=yes
 DH_SKIP=usb
 EOF
     run _drive 'dh_configure --config="$1"; echo "$DH_SSH_HARDEN|${DH_USB-unset}|${DH_MFA-unset}|$DH_SKIP"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ "${lines[${#lines[@]}-1]}" = "no|unset|unset|usb" ]
 }
 
@@ -174,11 +193,11 @@ DH_OBSERVABILITY=opentelemetry
 DH_OBSERVABILITY_ENDPOINT=https://otlp.example.com
 EOF
     run _drive 'dh_configure --config="$1" --skip=ssh --force=traefik --userns-remap=no --observability=newrelic --observability-endpoint=https://cli.example.com; echo "$SKIP_STEPS|$FORCE_STEPS|$USERNS_REMAP_ARG|$OBS_PROVIDER|$OBS_ENDPOINT"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ "${lines[${#lines[@]}-1]}" = "ssh|traefik|--userns-remap=no|newrelic|https://cli.example.com" ]
 
     run _drive 'dh_configure --config="$1"; echo "$SKIP_STEPS|$FORCE_STEPS|$FORCE_ALL|$USERNS_REMAP_ARG|$OBS_PROVIDER|$OBS_ENDPOINT"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [ "${lines[${#lines[@]}-1]}" = "usb,mfa|docker|false|--userns-remap=yes|opentelemetry|https://otlp.example.com" ]
 
     run _drive 'dh_configure --force --config="$1"; echo "$FORCE_ALL|$FORCE_STEPS"' "$CFG"
@@ -190,13 +209,13 @@ EOF
 @test "config: invalid yes/no answer is rejected up front" {
     printf 'DH_USB=maybe\n' > "$CFG"
     run _drive 'dh_configure --config="$1"' "$CFG"
-    [ "$status" -ne 0 ]
+    _status_not 0
     [[ "$output" == *"DH_USB must be one of: yes no"* ]]
 }
 
 @test "config: missing config file is an error" {
     run _drive 'dh_configure --config="$1"' "$T/nope.env"
-    [ "$status" -ne 0 ]
+    _status_not 0
     [[ "$output" == *"--config file not found"* ]]
 }
 
@@ -205,7 +224,7 @@ EOF
 @test "non-interactive: missing DH_SSH_HARDEN fails early, naming the key" {
     printf 'DH_SKIP=bootloader\n' > "$CFG"
     run _with_timeout 20 bash -c "source \"$REPO_ROOT/setup.sh\"; dh_configure --non-interactive --config=\"$CFG\"; dh_preflight; echo REACHED" < /dev/null
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"DH_SSH_HARDEN"* ]]
     [[ "$output" != *"REACHED"* ]]
 }
@@ -213,22 +232,39 @@ EOF
 @test "non-interactive: DH_NONINTERACTIVE=1 in the config file works like the flag" {
     printf 'DH_NONINTERACTIVE=1\n' > "$CFG"
     run _drive 'dh_configure --config="$1"; dh_preflight; echo REACHED' "$CFG"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"DH_SSH_HARDEN"* ]]
     run _drive 'DH_SKIP=ssh dh_configure --config="$1"; dh_preflight; echo "REACHED $DH_NONINTERACTIVE $DEBIAN_FRONTEND"' "$CFG"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [[ "$output" == *"REACHED 1 noninteractive"* ]]
+}
+
+@test "non-interactive: nginx installed and no DH_TRAEFIK_MIGRATE_NGINX fails early" {
+    create_mock_with_body "dpkg" 'echo "ii  nginx  1.24.0-2  all  small, powerful web server"'
+    printf 'DH_SSH_HARDEN=no\n' > "$CFG"
+    run _drive 'dh_configure --non-interactive --config="$1"; dh_preflight; echo REACHED' "$CFG"
+    _status_is 1
+    [[ "$output" == *"DH_TRAEFIK_MIGRATE_NGINX"* ]]
+    [[ "$output" != *"REACHED"* ]]
+    # answered, or the traefik step skipped: no failure
+    printf 'DH_SSH_HARDEN=no\nDH_TRAEFIK_MIGRATE_NGINX=2\n' > "$CFG"
+    run _drive 'dh_configure --non-interactive --config="$1"; dh_preflight; echo REACHED' "$CFG"
+    _status_is 0
+    [[ "$output" == *"REACHED"* ]]
+    printf 'DH_SSH_HARDEN=no\nDH_SKIP=traefik\n' > "$CFG"
+    run _drive 'dh_configure --non-interactive --config="$1"; dh_preflight; echo REACHED' "$CFG"
+    _status_is 0
 }
 
 @test "non-interactive: DH_BOOTLOADER=yes and incomplete DH_EMAIL=yes fail early" {
     printf 'DH_SSH_HARDEN=no\nDH_BOOTLOADER=yes\n' > "$CFG"
     run _drive 'dh_configure --non-interactive --config="$1"; dh_preflight' "$CFG"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"DH_BOOTLOADER=yes"* ]]
 
     printf 'DH_SSH_HARDEN=no\nDH_EMAIL=yes\nDH_EMAIL_TO=ops@example.com\n' > "$CFG"
     run _drive 'dh_configure --non-interactive --config="$1"; dh_preflight' "$CFG"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"DH_SMTP_HOST"* ]]
     [[ "$output" == *"DH_SMTP_PASSWORD_FILE"* ]]
 }
@@ -237,7 +273,7 @@ EOF
     _fake_checkout
     printf 'DH_SSH_HARDEN=no\nDH_USERNS_REMAP=no\n' > "$CFG"
     run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\"; dh_preflight; run_full_setup" < /dev/null
-    [ "$status" -eq 0 ]
+    _status_is 0
     grep -q '^install-docker' "$STEP_LOG"
     grep -q '^harden-docker --userns-remap=no' "$STEP_LOG"
     grep -q '^setup-logrotate' "$STEP_LOG"
@@ -257,7 +293,7 @@ DH_SMTP_HOST=pmg.example.internal
 DH_SMTP_AUTH=off
 EOF
     run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\"; dh_preflight; run_full_setup" < /dev/null
-    [ "$status" -eq 0 ]
+    _status_is 0
     grep -q '^setup-email' "$STEP_LOG"
     grep -q '^harden-usb' "$STEP_LOG"
     grep -q '^setup-ssh-mfa' "$STEP_LOG"
@@ -279,7 +315,7 @@ EOF
     printf 'NRAK-SECRET-123\nsecond line ignored\n' > "$T/nr.key"
     chmod 600 "$T/nr.key"
     run _drive 'dh_configure --observability=newrelic --observability-key-file="$1"; dh_preflight; [ "$OBS_KEY" = NRAK-SECRET-123 ] && echo KEY-OK' "$T/nr.key"
-    [ "$status" -eq 0 ]
+    _status_is 0
     [[ "$output" == *"KEY-OK"* ]]
     [[ "$output" != *"NRAK-SECRET"* ]]
 }
@@ -288,13 +324,13 @@ EOF
     printf 'NRAK-SECRET-123\n' > "$T/nr.key"
     chmod 644 "$T/nr.key"
     run _drive 'dh_configure --observability=newrelic --observability-key-file="$1"; dh_preflight; echo REACHED' "$T/nr.key"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"Refusing observability key file"* ]]
     [[ "$output" != *"REACHED"* ]]
     [[ "$output" != *"NRAK-SECRET"* ]]
     chmod 640 "$T/nr.key"
     run _drive 'dh_configure --observability=newrelic --observability-key-file="$1"; dh_preflight' "$T/nr.key"
-    [ "$status" -eq 1 ]
+    _status_is 1
 }
 
 @test "key file: file not owned by the running user (root) is refused" {
@@ -303,7 +339,7 @@ EOF
     # Pretend stat reports another owner
     create_mock_with_body "stat" 'echo "4242 600"'
     run _drive 'dh_configure --observability=newrelic --observability-key-file="$1"; dh_preflight' "$T/nr.key"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"must be owned by root"* ]]
 }
 
@@ -314,6 +350,6 @@ EOF
     run _drive 'dh_configure --config="$1"; dh_preflight; [ "$OBS_KEY" = NRAK-SECRET-123 ] && echo KEY-OK' "$CFG"
     [[ "$output" == *"KEY-OK"* ]]
     run _drive 'dh_configure --observability-key=x --observability-key-file="$1"' "$T/nr.key"
-    [ "$status" -eq 1 ]
+    _status_is 1
     [[ "$output" == *"not both"* ]]
 }
