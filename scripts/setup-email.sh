@@ -93,7 +93,7 @@ read_password_file() {
         exit 1
     fi
     read -r owner mode <<< "$(owner_mode "$file")"
-    if [[ "$owner" != "$EUID" ]] || ((8#$mode & 8#077)); then
+    if [[ "$owner" != "$EUID" || $((8#$mode & 8#077)) -ne 0 ]]; then
         log_error "Refusing DH_SMTP_PASSWORD_FILE $file: must be owned by root with no group/other access (chmod 600)"
         exit 1
     fi
@@ -114,8 +114,10 @@ valid_email() {
 valid_host() {
     local h="$1" octet
     if [[ "$h" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; then
-        for octet in ${h//./ }; do
-            ((10#$octet <= 255)) || return 1
+        local -a octets
+        IFS=. read -r -a octets <<< "$h"
+        for octet in "${octets[@]}"; do
+            [[ $((10#$octet)) -le 255 ]] || return 1
         done
         return 0
     fi
@@ -123,7 +125,7 @@ valid_host() {
 }
 
 valid_port() {
-    [[ "$1" =~ ^[0-9]{1,5}$ ]] && ((10#$1 >= 1 && 10#$1 <= 65535))
+    [[ "$1" =~ ^[0-9]{1,5}$ ]] && [[ $((10#$1)) -ge 1 && $((10#$1)) -le 65535 ]]
 }
 
 # Unattended answers: values from the environment/config are used as-is;

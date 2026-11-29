@@ -293,7 +293,7 @@ dh_read_key_file() {
         log_error "Refusing observability key file $file: must be owned by root (uid $EUID), owner is uid $owner"
         exit 1
     fi
-    if ((8#$mode & 8#077)); then
+    if [[ $((8#$mode & 8#077)) -ne 0 ]]; then
         log_error "Refusing observability key file $file: mode $mode allows group/other access (use chmod 600)"
         exit 1
     fi
