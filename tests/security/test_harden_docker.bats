@@ -19,16 +19,16 @@ setup() {
     create_mock "useradd"
     create_mock "id"  # default: dockremap user doesn't exist (exit 1)
     create_mock "date"
+    create_mock "sleep"
+    create_mock "docker"
     
     # Mock sudo to just execute the command (script auto-elevates)
     create_mock_with_body "sudo" 'shift; exec "$@"'
     
-    # Patch the script to use our overridden paths
+    # The script reads DOCKER_DAEMON_JSON / SUBUID_FILE / SUBGID_FILE itself;
+    # the patched copy only skips the root check.
     HARDEN_DOCKER_SCRIPT="$BATS_TEST_TMPDIR/harden-docker-patched.sh"
     sed \
-        -e "s|/etc/docker/daemon.json|$DOCKER_DAEMON_JSON|g" \
-        -e "s|/etc/subuid|$SUBUID_FILE|g" \
-        -e "s|/etc/subgid|$SUBGID_FILE|g" \
         -e 's/if \[ "$EUID" -ne 0 \]/if false/' \
         "$SCRIPTS_DIR/harden-docker.sh" > "$HARDEN_DOCKER_SCRIPT"
     chmod +x "$HARDEN_DOCKER_SCRIPT"
@@ -223,18 +223,16 @@ teardown() {
     [[ "$output" == *"--force to reconfigure"* ]]
 }
 
-@test "harden-docker: detects existing hardening by icc=false marker" {
-    # Create pre-hardened daemon.json
-    cat > "$DOCKER_DAEMON_JSON" <<'EOF'
-{
-  "icc": false,
-  "log-driver": "json-file"
-}
-EOF
-    
-    run bash "$HARDEN_DOCKER_SCRIPT" <<< "n"
+@test "harden-docker: re-run adds a newly required key to an older hardened file" {
+    # A file hardened by an older version: icc=false but keys missing
+    printf '{\n  "icc": false,\n  "log-driver": "json-file"\n}\n' > "$DOCKER_DAEMON_JSON"
+
+    run bash "$HARDEN_DOCKER_SCRIPT" < /dev/null
     [ "$status" -eq 0 ]
-    [[ "$output" == *"already hardened"* ]]
+    [[ "$output" != *"already hardened"* ]]
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"metrics-addr": "127.0.0.1:9323"'
+    # No userns-remap in the old file, no flag: the setting is kept (off)
+    refute_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap"'
 }
 
 @test "harden-docker: proceeds if daemon.json missing (first run)" {
@@ -378,7 +376,8 @@ fi
 
 @test "harden-docker: uses systemd cgroup driver" {
     bash "$HARDEN_DOCKER_SCRIPT" --force <<< "n"
-    assert_file_contains "$DOCKER_DAEMON_JSON" '"exec-opts": ["native.cgroupdriver=systemd"]'
+    run jq -c '."exec-opts"' "$DOCKER_DAEMON_JSON"
+    [ "$output" = '["native.cgroupdriver=systemd"]' ]
 }
 
 # ── security configuration ────────────────────────────────────────────────────
@@ -401,4 +400,194 @@ fi
 @test "harden-docker: enables live-restore for container persistence" {
     bash "$HARDEN_DOCKER_SCRIPT" --force <<< "n"
     assert_file_contains "$DOCKER_DAEMON_JSON" '"live-restore": true'
+}
+
+# ── merging into an existing daemon.json ─────────────────────────────────────
+
+# expected_fresh_json yes|no — the file this script wrote before it merged
+# (fresh host, no daemon.json), sorted with jq -S.
+expected_fresh_json() {
+    local remap="$1"
+    jq -S --arg remap "$remap" '
+        if $remap == "yes" then . + {"userns-remap": "default"} else . end' << 'EOF'
+{
+  "log-driver": "json-file",
+  "log-opts": {"max-size": "10m", "max-file": "3", "labels": "production"},
+  "icc": false,
+  "userland-proxy": false,
+  "live-restore": true,
+  "default-ulimits": {"nofile": {"Name": "nofile", "Hard": 64000, "Soft": 64000}},
+  "selinux-enabled": false,
+  "default-shm-size": "64M",
+  "storage-driver": "overlay2",
+  "exec-opts": ["native.cgroupdriver=systemd"],
+  "features": {"buildkit": true},
+  "experimental": false,
+  "metrics-addr": "127.0.0.1:9323",
+  "debug": false
+}
+EOF
+}
+
+@test "harden-docker: --userns-remap=yes on a fresh host writes exactly the old config" {
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=yes
+    [ "$(jq -S . "$DOCKER_DAEMON_JSON")" = "$(expected_fresh_json yes)" ]
+}
+
+@test "harden-docker: --userns-remap=no on a fresh host writes exactly the old config" {
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$(jq -S . "$DOCKER_DAEMON_JSON")" = "$(expected_fresh_json no)" ]
+}
+
+@test "harden-docker: keeps an existing data-root" {
+    echo '{"data-root": "/opt/docker"}' > "$DOCKER_DAEMON_JSON"
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$(jq -r '."data-root"' "$DOCKER_DAEMON_JSON")" = "/opt/docker" ]
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"icc": false'
+}
+
+@test "harden-docker: no data-root is added when none exists and DH_DOCKER_DATA_ROOT is unset" {
+    unset DH_DOCKER_DATA_ROOT
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    refute_file_contains "$DOCKER_DAEMON_JSON" '"data-root"'
+}
+
+@test "harden-docker: DH_DOCKER_DATA_ROOT overrides the existing data-root" {
+    echo '{"data-root": "/opt/docker"}' > "$DOCKER_DAEMON_JSON"
+    DH_DOCKER_DATA_ROOT=/mnt/docker bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$(jq -r '."data-root"' "$DOCKER_DAEMON_JSON")" = "/mnt/docker" ]
+}
+
+@test "harden-docker: rejects a relative DH_DOCKER_DATA_ROOT and changes nothing" {
+    echo '{"data-root": "/opt/docker"}' > "$DOCKER_DAEMON_JSON"
+    cp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+    DH_DOCKER_DATA_ROOT=docker run bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DH_DOCKER_DATA_ROOT"* ]]
+    cmp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+}
+
+@test "harden-docker: keeps unrelated keys, and the script's own keys win" {
+    echo '{"registry-mirrors": ["https://mirror.example"], "icc": true, "debug": true}' > "$DOCKER_DAEMON_JSON"
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$(jq -c '."registry-mirrors"' "$DOCKER_DAEMON_JSON")" = '["https://mirror.example"]' ]
+    [ "$(jq -c '.icc' "$DOCKER_DAEMON_JSON")" = false ]
+    [ "$(jq -c '.debug' "$DOCKER_DAEMON_JSON")" = false ]
+}
+
+@test "harden-docker: invalid JSON fails and leaves the file untouched" {
+    printf '{"data-root": "/opt/docker",\n' > "$DOCKER_DAEMON_JSON"
+    cp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+    local systemctl_log="$BATS_TEST_TMPDIR/systemctl.log"
+    create_call_log_mock "systemctl" "$systemctl_log"
+
+    run bash "$HARDEN_DOCKER_SCRIPT" --force --userns-remap=no
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"not a valid JSON object"* ]]
+    cmp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+    [ ! -f "$systemctl_log" ]
+    # no backup and no temp file left behind
+    [ -z "$(find "$BATS_TEST_TMPDIR" -maxdepth 1 -name 'daemon.json.backup.*')" ]
+    [ -z "$(find "$BATS_TEST_TMPDIR" -maxdepth 1 -name '.daemon.json.*')" ]
+}
+
+@test "harden-docker: second run with no change does not restart docker" {
+    echo '{"data-root": "/opt/docker"}' > "$DOCKER_DAEMON_JSON"
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=yes
+
+    local systemctl_log="$BATS_TEST_TMPDIR/systemctl.log"
+    create_call_log_mock "systemctl" "$systemctl_log"
+    cp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+
+    run bash "$HARDEN_DOCKER_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already hardened"* ]]
+    [ ! -f "$systemctl_log" ]
+    cmp "$DOCKER_DAEMON_JSON" "$BATS_TEST_TMPDIR/before"
+}
+
+@test "harden-docker: re-run with a new DH_DOCKER_DATA_ROOT rewrites and restarts" {
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    local systemctl_log="$BATS_TEST_TMPDIR/systemctl.log"
+    create_call_log_mock "systemctl" "$systemctl_log"
+
+    DH_DOCKER_DATA_ROOT=/opt/docker run bash "$HARDEN_DOCKER_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ]
+    [ "$(jq -r '."data-root"' "$DOCKER_DAEMON_JSON")" = "/opt/docker" ]
+    assert_file_contains "$systemctl_log" "restart docker"
+}
+
+@test "harden-docker: writes daemon.json with mode 0644" {
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$(file_mode "$DOCKER_DAEMON_JSON")" = "644" ]
+}
+
+@test "harden-docker: fallback config keeps data-root" {
+    echo '{"data-root": "/opt/docker"}' > "$DOCKER_DAEMON_JSON"
+    create_mock_with_body "systemctl" '
+if [ ! -f "$BATS_TEST_TMPDIR/restart_attempt" ]; then
+    touch "$BATS_TEST_TMPDIR/restart_attempt"
+    exit 1
+fi
+exit 0'
+    create_mock "journalctl"
+
+    run bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"fallback"* ]]
+    [ "$(jq -r '."data-root"' "$DOCKER_DAEMON_JSON")" = "/opt/docker" ]
+    refute_file_contains "$DOCKER_DAEMON_JSON" '"icc"'
+}
+
+@test "harden-docker: DH_NONINTERACTIVE=1 without an answer defaults to no, without reading stdin" {
+    # stdin says "y" — it must not be read
+    DH_NONINTERACTIVE=1 run bash "$HARDEN_DOCKER_SCRIPT" <<< "y"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"defaulting to no remapping"* ]]
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"icc": false'
+    refute_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap"'
+}
+
+@test "harden-docker: DH_USERNS_REMAP=yes answers the prompt" {
+    DH_USERNS_REMAP=yes bash "$HARDEN_DOCKER_SCRIPT" <<< "n"
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap": "default"'
+}
+
+@test "harden-docker: DH_USERNS_REMAP=yes wins over the DH_NONINTERACTIVE default" {
+    DH_NONINTERACTIVE=1 DH_USERNS_REMAP=yes bash "$HARDEN_DOCKER_SCRIPT" < /dev/null
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap": "default"'
+}
+
+@test "harden-docker: --userns-remap wins over DH_USERNS_REMAP" {
+    DH_USERNS_REMAP=yes bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no < /dev/null
+    refute_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap"'
+}
+
+@test "harden-docker: rejects an invalid DH_USERNS_REMAP" {
+    DH_USERNS_REMAP=maybe run bash "$HARDEN_DOCKER_SCRIPT" < /dev/null
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"DH_USERNS_REMAP"* ]]
+    [ ! -f "$DOCKER_DAEMON_JSON" ]
+}
+
+@test "harden-docker: DH_NONINTERACTIVE=1 re-run on a hardened host keeps the setting" {
+    bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=yes
+    DH_NONINTERACTIVE=1 run bash "$HARDEN_DOCKER_SCRIPT"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"already hardened"* ]]
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"userns-remap": "default"'
+}
+
+@test "harden-docker: installs jq with apt-get when it is missing" {
+    local real_jq apt_log="$BATS_TEST_TMPDIR/apt.log"
+    real_jq="$(command -v jq)"
+    hide_command jq "$HARDEN_DOCKER_SCRIPT"
+    create_mock_with_body "apt-get" "echo \"\$*\" >> '$apt_log'
+if [[ \"\$1\" == install ]]; then ln -sf '$real_jq' '$MOCK_BIN/jq'; fi
+exit 0"
+
+    run bash "$HARDEN_DOCKER_SCRIPT" --userns-remap=no
+    [ "$status" -eq 0 ]
+    assert_file_contains "$apt_log" "install -y -qq jq"
+    assert_file_contains "$DOCKER_DAEMON_JSON" '"icc": false'
 }

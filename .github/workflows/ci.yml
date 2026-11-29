@@ -158,6 +158,27 @@ jobs:
       - name: Run Harden Docker tests
         run: bats tests/security/test_harden_docker.bats
 
+  test-harden-shm:
+    name: Harden shared memory tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          # Use the upstream bats-core package for v1.x features (tap output, --recursive)
+          sudo apt-get install -y bats || true
+          # Fallback: install from GitHub release if system package is too old
+          if ! bats --version | grep -qP 'Bats [1-9]'; then
+            curl -fsSL https://github.com/bats-core/bats-core/archive/refs/tags/v1.11.0.tar.gz \
+              | tar -xz -C /tmp
+            sudo bash /tmp/bats-core-1.11.0/install.sh /usr/local
+          fi
+
+      - name: Run Harden shared memory tests
+        run: bats tests/security/test_harden_shared_memory.bats
+
   test-harden-kernel:
     name: Harden Kernel tests
     runs-on: ubuntu-latest

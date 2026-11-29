@@ -7,7 +7,7 @@
 #                    pip install bashate
 
 .PHONY: help lint test test-traefik test-lib test-syntax test-args test-yaml test-pam test-hooks \
-        test-fail2ban test-harden-docker test-harden-kernel test-setup-audit test-install-packages test-scan-image \
+        test-fail2ban test-harden-docker test-harden-shm test-harden-kernel test-setup-audit test-install-packages test-scan-image \
         test-firewall test-run-report test-install-observability test-configure-observability-egress \
         test-migrate-fstab test-setup-config test-setup-email \
         test-format test-style test-security test-complexity test-unused test-docs test-permissions \
@@ -43,6 +43,7 @@ help:
 	@echo "  make test-hooks        Run lifecycle hook tests"
 	@echo "  make test-fail2ban     Run fail2ban tests"
 	@echo "  make test-harden-docker Run Docker hardening tests"
+	@echo "  make test-harden-shm   Run shared memory (/dev/shm) hardening tests"
 	@echo "  make test-harden-kernel Run kernel hardening tests"
 	@echo "  make test-setup-audit   Run auditd rule tests"
 	@echo "  make test-install-packages Run install-packages tests"
@@ -113,7 +114,7 @@ lint: check-deps
 # ── tests ────────────────────────────────────────────────────────────────────
 
 # Core test suite (required checks only)
-test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-setup-config test-setup-email test-yaml test-permissions
+test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-shm test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-setup-config test-setup-email test-yaml test-permissions
 	@echo "✓ All required tests passed"
 
 # Comprehensive test suite with optional quality checks
@@ -157,6 +158,10 @@ test-fail2ban: check-deps
 test-harden-docker: check-deps
 	@echo "Running Docker hardening tests..."
 	@bats tests/security/test_harden_docker.bats
+
+test-harden-shm: check-deps
+	@echo "Running shared memory hardening tests..."
+	@bats tests/security/test_harden_shared_memory.bats
 
 test-harden-kernel: check-deps
 	@echo "Running kernel hardening tests..."
