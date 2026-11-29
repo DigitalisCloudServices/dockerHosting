@@ -1,0 +1,24 @@
+status
+allow in 22/tcp comment SSH
+allow in 80/tcp comment HTTP
+allow in 443/tcp comment HTTPS
+allow in 8443/tcp comment Kong API gateway
+allow in from 10.0.0.0/8
+allow in from 172.16.0.0/12
+allow in from 192.168.0.0/16
+allow out 53/udp comment DNS
+allow out 53/tcp comment DNS (TCP)
+allow out 853/tcp comment DNS over TLS
+allow out 80/tcp comment HTTP out
+allow out 443/tcp comment HTTPS out
+allow out 123/udp comment NTP
+allow out 587/tcp comment SMTP submission
+allow out on lo
+allow out to 10.0.0.0/8
+allow out to 172.16.0.0/12
+allow out to 192.168.0.0/16
+default deny incoming
+default deny outgoing
+default allow forward
+--force enable
+status verbose

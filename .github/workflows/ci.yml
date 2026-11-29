@@ -391,6 +391,34 @@ jobs:
       - name: Run setup-email tests
         run: bats tests/test_setup_email.bats
 
+  test-auto-updates:
+    name: Auto-updates tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run setup-auto-updates tests
+        run: bats tests/security/test_setup_auto_updates.bats
+
+  test-aide:
+    name: AIDE tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run setup-aide tests
+        run: bats tests/security/test_setup_aide.bats
+
   test-yaml:
     name: YAML validation
     runs-on: ubuntu-latest
