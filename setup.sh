@@ -988,7 +988,7 @@ run_full_setup() {
     # Setup log rotation
     if ! _step_skipped "logrotate" && [ -f "$DOCKERHOSTING_DIR/scripts/setup-logrotate.sh" ]; then
         log_info "Configuring log rotation..."
-        bash "$DOCKERHOSTING_DIR/scripts/setup-logrotate.sh" "docker-system" "/var/lib/docker/containers"
+        bash "$DOCKERHOSTING_DIR/scripts/setup-logrotate.sh" "docker-system" "/var/lib/docker/containers" root
     fi
 
     # Create standard directories

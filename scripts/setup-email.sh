@@ -62,6 +62,20 @@ done
 NONINTERACTIVE=false
 [[ "${DH_NONINTERACTIVE:-}" == 1 ]] && NONINTERACTIVE=true
 
+# Older versions named the account "default" and then added "account default : default", which msmtp
+# rejects ("account default was already defined"), so no mail was ever sent. Repair that in place,
+# keeping the host's relay settings and credentials.
+if [[ "$FORCE" == false ]] && [[ -f "$MSMTPRC" ]] &&
+    grep -qE '^account[[:space:]]+default[[:space:]]*$' "$MSMTPRC" &&
+    grep -qE '^account[[:space:]]+default[[:space:]]*:[[:space:]]*default[[:space:]]*$' "$MSMTPRC"; then
+    repaired="$(sed -E -e 's/^account[[:space:]]+default[[:space:]]*$/account        relay/' \
+        -e 's/^account[[:space:]]+default[[:space:]]*:[[:space:]]*default[[:space:]]*$/account default : relay/' "$MSMTPRC")"
+    # Rewrite through the existing inode so its 0600 mode and root owner stay.
+    printf '%s\n' "$repaired" > "$MSMTPRC"
+    log_info "Repaired $MSMTPRC: the duplicate 'default' account is now 'relay'"
+    exit 0
+fi
+
 if [[ "$FORCE" == false ]] && [[ -f "$MSMTPRC" ]]; then
     log_info "Email already configured ($MSMTPRC exists) — skipping (use --force to reconfigure)"
     exit 0
@@ -274,15 +288,15 @@ auth           ${SMTP_AUTH}
 ${TLS_LINES}
 logfile        /var/log/msmtp.log
 
-# Default account
-account        default
+# Relay account
+account        relay
 host           ${SMTP_HOST}
 port           ${SMTP_PORT}
 from           ${FROM_ADDRESS}
 ${AUTH_LINES:+${AUTH_LINES}
 }
 # Set default account
-account default : default"
+account default : relay"
 
 # --force with an identical configuration changes nothing; a changed one is
 # rewritten below.

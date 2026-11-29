@@ -276,7 +276,7 @@ EOF
     _status_is 0
     grep -q '^install-docker' "$STEP_LOG"
     grep -q '^harden-docker --userns-remap=no' "$STEP_LOG"
-    grep -q '^setup-logrotate' "$STEP_LOG"
+    grep -qxF "setup-logrotate docker-system /var/lib/docker/containers root" "$STEP_LOG"
     # opt-in steps default to skip; ssh hardening answered "no"
     ! grep -qE '^(setup-email|harden-bootloader|harden-usb|setup-ssh-mfa|harden-ssh|install-observability)' "$STEP_LOG"
     [[ "$output" == *"DH_USB not set, using default 'no'"* ]]
