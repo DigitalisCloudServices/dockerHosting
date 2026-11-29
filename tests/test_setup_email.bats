@@ -158,3 +158,59 @@ _relay_env() {
     [[ "$output" == *"unchanged"* ]]
     [ ! -e "$APT_LOG" ]
 }
+
+# msmtp refuses a file that defines an account name twice ("account default was already defined").
+_assert_valid_accounts() {
+    local dups
+    dups="$(awk '$1 == "account" && $3 != ":" { print $2 }' "$1" | sort | uniq -d)"
+    [ -z "$dups" ] || { echo "accounts defined twice: $dups"; return 1; }
+    grep -qE '^account default : relay$' "$1" || { echo "no 'account default : relay' line"; return 1; }
+    grep -qE '^account[[:space:]]+relay$' "$1" || { echo "no 'relay' account"; return 1; }
+}
+
+@test "setup-email: written config names each account once, so msmtp accepts it" {
+    _relay_env
+    run bash "$EMAIL_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ] || return 1
+    _assert_valid_accounts "$MSMTPRC" || return 1
+}
+
+@test "setup-email: an old config with the duplicate default account is repaired in place" {
+    cat > "$MSMTPRC" <<'CONF'
+defaults
+auth           on
+tls            on
+logfile        /var/log/msmtp.log
+
+# Default account
+account        default
+host           smtp.example.net
+port           587
+from           web@example.net
+user           web@example.net
+password       s3cret
+
+# Set default account
+account default : default
+CONF
+    chmod 600 "$MSMTPRC"
+    run bash "$EMAIL_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"Repaired"* ]] || return 1
+    _assert_valid_accounts "$MSMTPRC" || return 1
+    assert_file_contains "$MSMTPRC" "host           smtp.example.net" || return 1
+    assert_file_contains "$MSMTPRC" "password       s3cret" || return 1
+    [ "$(file_mode "$MSMTPRC")" = "600" ] || return 1
+    [ ! -s "$APT_LOG" ] || return 1
+}
+
+@test "setup-email: a valid existing config is left alone without --force" {
+    _relay_env
+    run bash "$EMAIL_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ] || return 1
+    before="$(cat "$MSMTPRC")"
+    run bash "$EMAIL_SCRIPT" < /dev/null
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" != *"Repaired"* ]] || return 1
+    [ "$(cat "$MSMTPRC")" = "$before" ] || return 1
+}
