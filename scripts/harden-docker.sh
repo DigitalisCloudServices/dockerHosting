@@ -205,7 +205,7 @@ if [[ "$FORCE" == false && -f "$DOCKER_DAEMON_JSON" ]] &&
 fi
 
 # Backup existing daemon.json if it exists
-if [ -f "$DOCKER_DAEMON_JSON" ]; then
+if [[ -f "$DOCKER_DAEMON_JSON" ]]; then
     cp "$DOCKER_DAEMON_JSON" "$DOCKER_DAEMON_JSON.backup.$(date +%Y%m%d-%H%M%S)"
     echo "[INFO] Backed up existing daemon.json"
 fi

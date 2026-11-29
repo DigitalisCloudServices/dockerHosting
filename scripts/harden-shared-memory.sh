@@ -97,7 +97,7 @@ fi
 
 if [[ "$FSTAB_OK" == false ]]; then
     # Backup fstab
-    if [ ! -f "$FSTAB.backup" ]; then
+    if [[ ! -f "$FSTAB.backup" ]]; then
         cp "$FSTAB" "$FSTAB.backup"
         echo "[INFO] Backed up $FSTAB"
     fi
