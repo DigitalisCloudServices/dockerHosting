@@ -12,6 +12,7 @@
 #   - idempotency and --force
 #   - runtime egress derivation for opentelemetry
 #   - error paths (missing template, bad key, docker failure)
+#   - --observability-key-file checks, and the key on no command's argv
 
 load 'helpers/common'
 
@@ -83,8 +84,11 @@ INSTALL_MOCK
     # Mock sleep so verify_running loop is fast
     create_mock "sleep"
 
-    # Patch the script to bypass the EUID check
-    SCRIPT="$BATS_TEST_TMPDIR/install-observability-patched.sh"
+    # Patch the script to bypass the EUID check. It sources ../lib/, so the
+    # patched copy sits in a scripts/ folder beside a copy of lib/.
+    mkdir -p "$BATS_TEST_TMPDIR/repo/scripts" "$BATS_TEST_TMPDIR/repo/lib"
+    cp "$REPO_ROOT/lib/secret-file.sh" "$BATS_TEST_TMPDIR/repo/lib/"
+    SCRIPT="$BATS_TEST_TMPDIR/repo/scripts/install-observability-patched.sh"
     sed -e 's/if \[\[ "$EUID" -ne 0 \]\]/if false/' \
         "$SCRIPTS_DIR/install-observability.sh" > "$SCRIPT"
     chmod +x "$SCRIPT"
@@ -654,4 +658,204 @@ MOCK_BODY
         --observability-endpoint="https:///path"
     # Validator rejects an empty host before write_runtime_egress runs.
     [ "$status" -eq 1 ]
+}
+
+# ── --observability-key-file / key on no argv ────────────────────────────────
+
+# _key_file KEY [MODE] — write KEY to a key file (mode 600 unless given) and
+# set KEY_FILE to its path.
+_key_file() {
+    KEY_FILE="$BATS_TEST_TMPDIR/obs.key"
+    printf '%s\n' "$1" > "$KEY_FILE"
+    chmod "${2:-600}" "$KEY_FILE"
+}
+
+# _log_argv — put a wrapper for every command the installer (and the
+# validator it runs) might call in front of PATH. Each wrapper appends its
+# name and arguments to ARGV_LOG, then runs the command it shadows (a mock
+# from MOCK_BIN or the real binary). Commands that are not installed are
+# skipped. Call after every create_mock*.
+_log_argv() {
+    ARGV_LOG="$BATS_TEST_TMPDIR/argv.log"
+    REAL_BASH="$(command -v bash)"
+    local dir="$BATS_TEST_TMPDIR/argv_bin" name target
+    mkdir -p "$dir"
+    : > "$ARGV_LOG"
+    for name in bash cat chmod chown cmp cp curl dirname docker dpkg env grep \
+        head hostname install ln mkdir mktemp mv printf rm sed sleep stat \
+        systemctl tee touch tr; do
+        target="$(command -v "$name" 2> /dev/null)" || continue
+        [[ "$target" == /* ]] || continue
+        printf '#!/bin/bash\nprintf "%%s %%s\\n" %s "$*" >> "%s"\nexec "%s" "$@"\n' \
+            "$name" "$ARGV_LOG" "$target" > "$dir/$name"
+        chmod +x "$dir/$name"
+    done
+    export PATH="$dir:$PATH"
+}
+
+# _argv_log_lacks SECRET — fails, showing the lines, if SECRET is in ARGV_LOG.
+# Bash built-ins only: a wrapped grep would log its own arguments.
+_argv_log_lacks() {
+    local line found=0
+    while IFS= read -r line; do
+        if [[ "$line" == *"$1"* ]]; then
+            echo "secret on argv: $line"
+            found=1
+        fi
+    done < "$ARGV_LOG"
+    return "$found"
+}
+
+@test "install-observability: --observability-key-file is read and the key lands in the env file" {
+    _key_file "$VALID_NR_KEY"
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$KEY_FILE"
+    [ "$status" -eq 0 ]
+    assert_file_contains "$OBS_ETC_DIR/newrelic.env" "NRIA_LICENSE_KEY=$VALID_NR_KEY"
+    [[ "$output" != *"$VALID_NR_KEY"* ]]
+    [[ "$output" != *"ps shows it"* ]]
+}
+
+@test "install-observability: --observability-key-file drops a trailing CR and ignores later lines" {
+    printf '%s\r\nsecond line\n' "$VALID_NR_KEY" > "$BATS_TEST_TMPDIR/obs.key"
+    chmod 600 "$BATS_TEST_TMPDIR/obs.key"
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$BATS_TEST_TMPDIR/obs.key"
+    [ "$status" -eq 0 ]
+    [ "$(grep '^NRIA_LICENSE_KEY=' "$OBS_ETC_DIR/newrelic.env")" = "NRIA_LICENSE_KEY=$VALID_NR_KEY" ]
+}
+
+@test "install-observability: opentelemetry auth header is read from --observability-key-file" {
+    _key_file "$VALID_OTEL_AUTH"
+    run bash "$SCRIPT" --provider=opentelemetry --observability-key-file="$KEY_FILE" \
+        --observability-endpoint="$VALID_OTEL_ENDPOINT"
+    [ "$status" -eq 0 ]
+    assert_file_contains "$OBS_ETC_DIR/opentelemetry.env" "OTLP_AUTH_HEADER=$VALID_OTEL_AUTH"
+}
+
+@test "install-observability: key file that is a symlink is refused" {
+    _key_file "$VALID_NR_KEY"
+    ln -s "$KEY_FILE" "$BATS_TEST_TMPDIR/link.key"
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$BATS_TEST_TMPDIR/link.key"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a regular file"* ]]
+    [[ "$output" != *"$VALID_NR_KEY"* ]]
+    [ ! -e "$OBS_ETC_DIR/newrelic.env" ]
+}
+
+@test "install-observability: missing key file and a directory are refused" {
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$BATS_TEST_TMPDIR/nope.key"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a regular file"* ]]
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$BATS_TEST_TMPDIR"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a regular file"* ]]
+}
+
+@test "install-observability: key file not owned by the running user (root) is refused" {
+    _key_file "$VALID_NR_KEY"
+    # Pretend stat reports another owner (GNU and BSD forms both)
+    create_mock_with_body "stat" 'echo "4242 600"'
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$KEY_FILE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"must be owned by root"* ]]
+    [[ "$output" == *"uid 4242"* ]]
+    [[ "$output" != *"$VALID_NR_KEY"* ]]
+    [ ! -e "$OBS_ETC_DIR/newrelic.env" ]
+}
+
+@test "install-observability: key file with any group/other bit is refused" {
+    local m
+    for m in 640 604 644 610 601 660; do
+        _key_file "$VALID_NR_KEY" "$m"
+        run bash "$SCRIPT" --provider=newrelic --observability-key-file="$KEY_FILE"
+        [ "$status" -eq 1 ] || {
+            echo "mode $m accepted: $output"
+            return 1
+        }
+        [[ "$output" == *"allows group/other access"* ]]
+        [[ "$output" != *"$VALID_NR_KEY"* ]]
+    done
+    [ ! -e "$OBS_ETC_DIR/newrelic.env" ]
+    # 400 has no group/other bits and is accepted
+    _key_file "$VALID_NR_KEY" 400
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$KEY_FILE"
+    [ "$status" -eq 0 ]
+}
+
+@test "install-observability: empty key file is refused" {
+    : > "$BATS_TEST_TMPDIR/empty.key"
+    chmod 600 "$BATS_TEST_TMPDIR/empty.key"
+    run bash "$SCRIPT" --provider=newrelic --observability-key-file="$BATS_TEST_TMPDIR/empty.key"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"first line is empty"* ]]
+}
+
+@test "install-observability: --observability-key and --observability-key-file together are refused" {
+    _key_file "$VALID_NR_KEY"
+    run bash "$SCRIPT" --provider=newrelic --observability-key="$VALID_NR_KEY" \
+        --observability-key-file="$KEY_FILE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not both"* ]]
+    [ ! -e "$OBS_ETC_DIR/newrelic.env" ]
+}
+
+@test "install-observability: deprecated --observability-key still works and warns it is visible in ps" {
+    run bash "$SCRIPT" --provider=newrelic --observability-key="$VALID_NR_KEY"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"[WARN]"*"ps shows it"* ]]
+    [[ "$output" == *"--observability-key-file"* ]]
+    assert_file_contains "$OBS_ETC_DIR/newrelic.env" "NRIA_LICENSE_KEY=$VALID_NR_KEY"
+}
+
+@test "install-observability: validator still rejects an auth header with a line break" {
+    run bash "$SCRIPT" --provider=opentelemetry --observability-key=$'Bearer x\nX-Injected: y' \
+        --observability-endpoint="$VALID_OTEL_ENDPOINT"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"control characters"* ]]
+}
+
+@test "install-observability: validators read the key on stdin, not argv" {
+    run bash -c 'printf "%s" "$1" | bash "$2" ""' _ "$VALID_NR_KEY" \
+        "$TEMPLATES_DIR/observability/newrelic.validate.sh"
+    [ "$status" -eq 0 ]
+    # A key given as an argument is not read
+    run bash "$TEMPLATES_DIR/observability/newrelic.validate.sh" "$VALID_NR_KEY" < /dev/null
+    [ "$status" -eq 1 ]
+    run bash -c 'printf "%s" "$1" | bash "$2" "$3"' _ "$VALID_OTEL_AUTH" \
+        "$TEMPLATES_DIR/observability/opentelemetry.validate.sh" "$VALID_OTEL_ENDPOINT"
+    [ "$status" -eq 0 ]
+}
+
+@test "install-observability: the key is on no child command's argv (newrelic, key file)" {
+    create_mock_with_body "dpkg" 'exit 1'
+    _key_file "$VALID_NR_KEY"
+    _log_argv
+    run "$REAL_BASH" "$SCRIPT" --provider=newrelic --observability-key-file="$KEY_FILE"
+    [ "$status" -eq 0 ]
+    # The wrappers did see the run: the validator, systemctl and docker
+    grep -q '^bash .*newrelic.validate.sh' "$ARGV_LOG"
+    grep -q '^systemctl enable --now observability-agent.service' "$ARGV_LOG"
+    grep -q '^docker inspect newrelic-infra' "$ARGV_LOG"
+    _argv_log_lacks "$VALID_NR_KEY"
+    assert_file_contains "$OBS_ETC_DIR/newrelic.env" "NRIA_LICENSE_KEY=$VALID_NR_KEY"
+}
+
+@test "install-observability: the key is on no child command's argv (opentelemetry, key file)" {
+    create_mock_with_body "dpkg" 'exit 1'
+    _key_file "$VALID_OTEL_AUTH"
+    _log_argv
+    run "$REAL_BASH" "$SCRIPT" --provider=opentelemetry --observability-key-file="$KEY_FILE" \
+        --observability-endpoint="$VALID_OTEL_ENDPOINT"
+    [ "$status" -eq 0 ]
+    grep -q '^bash .*opentelemetry.validate.sh' "$ARGV_LOG"
+    _argv_log_lacks "some-opaque-token-value"
+}
+
+@test "install-observability: deprecated --observability-key is passed to no child command" {
+    create_mock_with_body "dpkg" 'exit 1'
+    _log_argv
+    # Run the installer with the real bash so only its children are logged
+    run "$REAL_BASH" "$SCRIPT" --provider=newrelic --observability-key="$VALID_NR_KEY" --force
+    [ "$status" -eq 0 ]
+    grep -q '^bash .*newrelic.validate.sh' "$ARGV_LOG"
+    _argv_log_lacks "$VALID_NR_KEY"
 }

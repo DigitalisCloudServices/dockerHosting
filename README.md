@@ -83,10 +83,11 @@ environment variables.
 **Secrets are never read from the config file** (`DH_OBSERVABILITY_KEY` and
 `DH_SMTP_PASSWORD` there are ignored with a warning). Use files instead:
 `--observability-key-file=PATH` / `DH_OBSERVABILITY_KEY_FILE` and
-`DH_SMTP_PASSWORD_FILE`. Such a file must be owned by root with no
-group/other permissions (`chmod 600`); the first line is the secret.
-`install-observability.sh` still receives the key as a command-line argument,
-as with `--observability-key=`.
+`DH_SMTP_PASSWORD_FILE`. Such a file must be a regular file (not a symlink)
+owned by root with no group/other permissions (`chmod 600`); the first line
+is the secret. `setup.sh` passes the key file's *path* on to
+`install-observability.sh --observability-key-file=`, so the key is on no
+command line.
 
 **`--non-interactive`** (or `DH_NONINTERACTIVE=1`) never prompts: each question
 takes its answer from a key below or a safe default, and stdin is closed.
@@ -1164,10 +1165,27 @@ can be added by dropping templates into
 ### Install (New Relic)
 
 ```bash
-sudo ./setup.sh --observability=newrelic --observability-key=$NR_KEY
+sudo install -m 600 -o root -g root /dev/null /root/nr.key
+sudo sh -c 'cat > /root/nr.key'   # paste the key, then Ctrl-D
+sudo ./setup.sh --observability=newrelic --observability-key-file=/root/nr.key
 ```
 
-A back-compatible alias is accepted: `--newrelic --newrelic-key=$NR_KEY`.
+`--observability-key=$NR_KEY` still works, but it puts the key on
+`setup.sh`'s command line, where `ps` shows it to every user on the host, so
+`setup.sh` prints a warning. A back-compatible alias is accepted:
+`--newrelic --newrelic-key=$NR_KEY`.
+
+**The key is never on a child process's argv.** `setup.sh` hands it to
+`scripts/install-observability.sh` as `--observability-key-file=PATH`: the
+operator's own key file, or — when the key came from `--observability-key=` —
+a private `mktemp` file (mode 600) that is removed as soon as the installer
+returns, or when `setup.sh` exits. The installer applies the same checks to
+the file as `setup.sh` (regular file, not a symlink, owned by root, no
+group/other bits; [`lib/secret-file.sh`](lib/secret-file.sh)), feeds the key
+to the provider's validator on stdin, and writes the env file with `printf`.
+Run directly, `install-observability.sh` still accepts the deprecated
+`--observability-key=KEY` with the same `ps` warning; giving both flags is an
+error.
 
 The installer:
 1. Validates the licence-key format (provider-specific validator).
@@ -1326,10 +1344,10 @@ minutes. Filter by custom attribute `managed_by = dockerHosting` to find it.
 
 ### Rotate the licence key
 
-Re-run setup with the new key:
+Write the new key to the key file (first line, mode 600) and re-run setup:
 
 ```bash
-sudo ./setup.sh --observability=newrelic --observability-key=$NEW_KEY --force=observability
+sudo ./setup.sh --observability=newrelic --observability-key-file=/root/nr.key --force=observability
 ```
 
 ### Install (OpenTelemetry Collector)
@@ -1337,13 +1355,14 @@ sudo ./setup.sh --observability=newrelic --observability-key=$NEW_KEY --force=ob
 ```bash
 sudo ./setup.sh \
   --observability=opentelemetry \
-  --observability-key="Bearer $OTLP_TOKEN" \
+  --observability-key-file=/root/otlp.key \
   --observability-endpoint=https://otlp-gateway-prod-eu-west-2.grafana.net/otlp
 ```
 
 The operator supplies two values:
 
-- `--observability-key=` is the **value of the `Authorization` header** the
+- `--observability-key-file=` holds (first line) the **value of the
+  `Authorization` header** the
   collector will send on every OTLP/HTTPS request (e.g. `Bearer <token>` for
   Grafana Cloud, `Basic <base64>` for Honeycomb classic, `api-key <token>` for
   some self-hosted gateways). Stored in `/etc/observability/opentelemetry.env`
@@ -1390,7 +1409,7 @@ Rotate the token / change the endpoint by re-running with the new value(s):
 
 ```bash
 sudo ./setup.sh --observability=opentelemetry \
-  --observability-key="Bearer $NEW_TOKEN" \
+  --observability-key-file=/root/otlp.key \
   --observability-endpoint=https://otlp.new.example.com \
   --force=observability
 ```
@@ -1491,8 +1510,12 @@ To add a new observability provider (e.g. Datadog, Grafana Agent):
    service prefer the runtime file over the shipped template). See the
    OpenTelemetry provider for an example of the dynamic pattern.
 3. Drop `templates/observability/<provider>.validate.sh` — exits 0 if the
-   supplied values are well-formed, non-zero otherwise. Called with
-   `"$KEY" "$ENDPOINT"`; providers that only use the key ignore `$2`.
+   supplied values are well-formed, non-zero otherwise. The key arrives on
+   **stdin** (read it with `IFS= read -r -d '' key || true`), never as an
+   argument, so `ps` cannot show it; the endpoint is `$1`, and providers that
+   only use the key ignore it. Don't pass the key to any other command's
+   argv either (no `curl -H "...$KEY"`, `sed s/x/$KEY/`, `docker run -e
+   KEY=value`): write it with `printf` (a bash built-in) into a mode-600 file.
 4. Add `<provider>` to `SUPPORTED_PROVIDERS` in
    [`scripts/install-observability.sh`](scripts/install-observability.sh) and
    add a `case` arm in `render_env_content` describing the env vars to write

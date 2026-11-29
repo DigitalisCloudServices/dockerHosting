@@ -1,23 +1,25 @@
 #!/bin/bash
 # Validator for the OpenTelemetry Collector provider.
-# Called as: bash opentelemetry.validate.sh "<auth-header>" "<endpoint-url>"
+# Called as: printf '%s' "<auth-header>" | bash opentelemetry.validate.sh "<endpoint-url>"
+# The auth header arrives on stdin, never as an argument, so `ps` cannot show it.
 # Exit 0 if both values are well-formed; non-zero with a message on stderr.
 #
 # Unlike NR (single licence key), OTel needs two operator-supplied values:
-#   $1 — the value for the OTLP Authorization header (e.g. "Bearer xxx",
+#   stdin — the value for the OTLP Authorization header (e.g. "Bearer xxx",
 #        "Basic xxx", "api-key xxx"). We validate that it's non-empty and
 #        contains only printable ASCII (no CR/LF, no controls — those would
 #        forge headers).
-#   $2 — the OTLP/HTTPS endpoint URL. Must be https://<host>[:port][/path].
+#   $1 — the OTLP/HTTPS endpoint URL. Must be https://<host>[:port][/path].
 #        http:// is rejected — egress allowlist is 443/tcp only.
 
 set -e
 
-auth="${1:-}"
-endpoint="${2:-}"
+auth=""
+IFS= read -r -d '' auth || true
+endpoint="${1:-}"
 
 if [[ -z "$auth" ]]; then
-    echo "ERROR: OTLP auth header value is empty (--observability-key=...)" >&2
+    echo "ERROR: OTLP auth header value is empty (--observability-key-file=...)" >&2
     exit 1
 fi
 
