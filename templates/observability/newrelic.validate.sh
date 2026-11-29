@@ -1,6 +1,7 @@
 #!/bin/bash
 # Key-format validator for the New Relic observability provider.
-# Called as: bash newrelic.validate.sh "<key>"
+# Called as: printf '%s' "<key>" | bash newrelic.validate.sh ["<endpoint>"]
+# The key arrives on stdin, never as an argument, so `ps` cannot show it.
 # Exit 0 if the key matches the expected format; non-zero with a message on stderr otherwise.
 #
 # New Relic licence keys are 40 alphanumeric characters (typically the last
@@ -9,7 +10,8 @@
 
 set -e
 
-key="${1:-}"
+key=""
+IFS= read -r -d '' key || true
 
 if [[ -z "$key" ]]; then
     echo "ERROR: New Relic licence key is empty" >&2

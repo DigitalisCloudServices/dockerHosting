@@ -353,3 +353,71 @@ EOF
     _status_is 1
     [[ "$output" == *"not both"* ]]
 }
+
+# ── key handed to install-observability.sh ───────────────────────────────────
+
+# _fake_obs_installer — after _fake_checkout: install-observability.sh logs its
+# arguments, copies the key file it was given to $T/seen.key and records that
+# file's mode, so a test can check what reached it and how.
+_fake_obs_installer() {
+    cat > "$FAKE/scripts/install-observability.sh" << EOF2
+#!/bin/bash
+echo "install-observability \$*" >> "$STEP_LOG"
+for a in "\$@"; do
+    case "\$a" in --observability-key-file=*) f="\${a#*=}" ;; esac
+done
+echo "\$f" > "$T/seen.path"
+cp "\$f" "$T/seen.key"
+{ stat -c '%a' "\$f" 2> /dev/null || stat -f '%Lp' "\$f"; } > "$T/seen.mode"
+EOF2
+}
+
+@test "observability: setup.sh passes --observability-key-file's path, not the key" {
+    _fake_checkout
+    _fake_obs_installer
+    printf 'NRAK-SECRET-123\n' > "$T/nr.key"
+    chmod 600 "$T/nr.key"
+    printf 'DH_SSH_HARDEN=no\nDH_USERNS_REMAP=no\n' > "$CFG"
+    run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\" --observability=newrelic --observability-key-file=\"$T/nr.key\"; dh_preflight; run_full_setup" < /dev/null
+    _status_is 0
+    grep -qxF "install-observability --provider=newrelic --observability-key-file=$T/nr.key" "$STEP_LOG"
+    ! grep -q 'NRAK-SECRET' "$STEP_LOG"
+    [[ "$output" != *"NRAK-SECRET"* ]]
+}
+
+@test "observability: a --observability-key= key goes to install-observability.sh in a private temp file, then is removed" {
+    _fake_checkout
+    _fake_obs_installer
+    printf 'DH_SSH_HARDEN=no\nDH_USERNS_REMAP=no\n' > "$CFG"
+    mkdir -p "$T/tmp"
+    run _with_timeout 30 bash -c "export TMPDIR=\"$T/tmp\"; source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\" --observability=newrelic --observability-key=NRAK-SECRET-123; dh_preflight; run_full_setup" < /dev/null
+    _status_is 0
+    [[ "$output" == *"ps shows it"* ]]
+    grep -q '^install-observability --provider=newrelic --observability-key-file=' "$STEP_LOG"
+    ! grep -q 'NRAK-SECRET' "$STEP_LOG"
+    [ "$(cat "$T/seen.key")" = NRAK-SECRET-123 ]
+    [ "$(cat "$T/seen.mode")" = 600 ]
+    [[ "$(cat "$T/seen.path")" == "$T/tmp/"* ]]
+    # Removed once the installer returned
+    [ ! -e "$(cat "$T/seen.path")" ]
+    [ -z "$(ls -A "$T/tmp")" ]
+}
+
+@test "observability: the temp key file is removed when the installer fails" {
+    _fake_checkout
+    _fake_obs_installer
+    echo 'exit 3' >> "$FAKE/scripts/install-observability.sh"
+    printf 'DH_SSH_HARDEN=no\nDH_USERNS_REMAP=no\n' > "$CFG"
+    mkdir -p "$T/tmp"
+    run _with_timeout 30 bash -c "export TMPDIR=\"$T/tmp\"; source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\" --observability=newrelic --observability-key=NRAK-SECRET-123; dh_preflight; run_full_setup" < /dev/null
+    _status_not 0
+    [ -s "$T/seen.key" ]
+    [ -z "$(ls -A "$T/tmp")" ]
+}
+
+@test "observability: a key with a line break is refused before any step runs" {
+    run _drive 'dh_configure --observability=newrelic --observability-key="$1"; dh_preflight; echo REACHED' $'NRAK\nmore'
+    _status_is 1
+    [[ "$output" == *"single line"* ]]
+    [[ "$output" != *"REACHED"* ]]
+}

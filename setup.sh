@@ -75,10 +75,14 @@ Optional observability (opt-in, default OFF)
                               own copy. To add another provider, drop templates
                               into templates/observability/ (see README).
   --observability-key=KEY     Licence/API key for the chosen provider. Required
-                              when --observability is set. For 'opentelemetry'
-                              this is the OTLP Authorization header value (e.g.
-                              "Bearer xxx"). Stored at
+                              when --observability is set (or use
+                              --observability-key-file=, preferred: a key on the
+                              command line is visible in ps). For
+                              'opentelemetry' this is the OTLP Authorization
+                              header value (e.g. "Bearer xxx"). Stored at
                               /etc/observability/<provider>.env (mode 600).
+                              setup.sh hands it to install-observability.sh in a
+                              private temporary file, never on its argv.
   --observability-endpoint=URL
                               OTLP/HTTPS back-end URL. Required when
                               --observability=opentelemetry; ignored otherwise.
@@ -113,6 +117,8 @@ UNATTENDED RUNS
                               Read the observability key from the first line of
                               PATH instead of the command line. PATH must be
                               owned by root and have no group/other permissions.
+                              The path, not the key, is passed on to
+                              install-observability.sh.
 
   Config keys (all optional unless marked):
     DH_SKIP, DH_FORCE          as --skip= / --force= (DH_FORCE=all forces all)
@@ -282,6 +288,9 @@ _dh_owner_mode() {
 # Reads the observability key from the first line of FILE into OBS_KEY.
 # FILE must be a regular file owned by the user running setup.sh (root in
 # production) with no group/other permission bits. The key is never logged.
+# These are the checks of lib/secret-file.sh (used by install-observability.sh),
+# kept inline because setup.sh runs on its own before the repo is cloned.
+# Keep the two in step.
 dh_read_key_file() {
     local file="$1" owner mode
     if [[ ! -f "$file" || -L "$file" ]]; then
@@ -381,6 +390,9 @@ dh_configure() {
         exit 1
     fi
     [[ -z "$OBS_KEY_FILE" && "$cli_key" == false ]] && OBS_KEY_FILE="${DH_OBSERVABILITY_KEY_FILE:-}"
+    if [[ "$cli_key" == true ]]; then
+        log_warn "--observability-key= puts the key on setup.sh's command line, where ps shows it to every user; prefer --observability-key-file=FILE (chmod 600)"
+    fi
     return 0
 }
 
@@ -397,6 +409,11 @@ dh_preflight() {
     fi
     if [[ -n "$OBS_PROVIDER" && -z "$OBS_KEY" ]]; then
         log_error "--observability=$OBS_PROVIDER requires --observability-key=<key> or --observability-key-file=<path>"
+        exit 1
+    fi
+    # The key is handed on as the first line of a file; a line break would cut it.
+    if [[ "$OBS_KEY" == *$'\n'* || "$OBS_KEY" == *$'\r'* ]]; then
+        log_error "The observability key must be a single line"
         exit 1
     fi
     if [[ "$OBS_PROVIDER" == "opentelemetry" && -z "$OBS_ENDPOINT" ]]; then
@@ -688,6 +705,42 @@ confirm_ssh_keys_before_hardening() {
     return 0
 }
 
+# Removes the temporary observability key file, if one is in use.
+_dh_remove_obs_key_tmp() {
+    if [[ -n "${_DH_OBS_KEY_TMP:-}" ]]; then
+        rm -f "$_DH_OBS_KEY_TMP"
+        _DH_OBS_KEY_TMP=""
+    fi
+}
+
+# Runs install-observability.sh. The key never goes on its argv: a key that
+# came from --observability-key-file= is passed as that path; one from
+# --observability-key= is written (printf, a built-in) to a private mktemp
+# file, removed on return or on exit. Usage: _dh_install_observability
+_dh_install_observability() {
+    local _obs_force _obs_key_file="$OBS_KEY_FILE"
+    _obs_force="$(_flag observability)"
+    if [[ -z "$_obs_key_file" ]]; then
+        _DH_OBS_KEY_TMP="$(umask 077 && mktemp "${TMPDIR:-/tmp}/dh-observability-key.XXXXXX")"
+        trap _dh_remove_obs_key_tmp EXIT
+        trap '_dh_remove_obs_key_tmp; exit 130' INT
+        trap '_dh_remove_obs_key_tmp; exit 143' TERM
+        printf '%s\n' "$OBS_KEY" > "$_DH_OBS_KEY_TMP"
+        _obs_key_file="$_DH_OBS_KEY_TMP"
+    fi
+    local -a _obs_args=(
+        --provider="$OBS_PROVIDER"
+        --observability-key-file="$_obs_key_file"
+    )
+    [ -n "$OBS_ENDPOINT" ] && _obs_args+=("--observability-endpoint=$OBS_ENDPOINT")
+    [ -n "$_obs_force" ] && _obs_args+=("$_obs_force")
+    local _rc=0
+    bash "$DOCKERHOSTING_DIR/scripts/install-observability.sh" "${_obs_args[@]}" || _rc=$?
+    _dh_remove_obs_key_tmp
+    trap - EXIT INT TERM
+    return "$_rc"
+}
+
 # Run full setup from repository
 # Usage: run_full_setup  (after dh_configure "$@" and dh_preflight)
 #   --force            force-run every step even if already configured
@@ -745,15 +798,7 @@ run_full_setup() {
     # Runs after firewall so the egress allowlist layers cleanly on top of ufw.
     if ! _step_skipped "observability" && [ -n "$OBS_PROVIDER" ] && [ -f "$DOCKERHOSTING_DIR/scripts/install-observability.sh" ]; then
         log_info "Installing observability agent (provider: $OBS_PROVIDER)..."
-        local _obs_force
-        _obs_force="$(_flag observability)"
-        local -a _obs_args=(
-            --provider="$OBS_PROVIDER"
-            --observability-key="$OBS_KEY"
-        )
-        [ -n "$OBS_ENDPOINT" ] && _obs_args+=("--observability-endpoint=$OBS_ENDPOINT")
-        [ -n "$_obs_force" ] && _obs_args+=("$_obs_force")
-        bash "$DOCKERHOSTING_DIR/scripts/install-observability.sh" "${_obs_args[@]}"
+        _dh_install_observability
     fi
 
     # Harden kernel parameters

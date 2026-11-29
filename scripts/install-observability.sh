@@ -10,7 +10,8 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Today only "newrelic" is supported. Adding another provider:
 #   1. Drop templates/observability/<provider>.compose.template
 #   2. Drop templates/observability/<provider>.egress (one FQDN per line)
-#   3. Drop templates/observability/<provider>.validate.sh (key validator)
+#   3. Drop templates/observability/<provider>.validate.sh (key validator;
+#      it reads the key on stdin and gets the endpoint as $1)
 #   4. Add the name to SUPPORTED_PROVIDERS below
 #
 # Singleton per host. Lifecycle managed by systemd, not by any site's
@@ -18,7 +19,18 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # agents on one host double-count host metrics.
 #
 # Usage:
-#   install-observability.sh --provider=<name> --observability-key=<key> [--force]
+#   install-observability.sh --provider=<name> --observability-key-file=<file>
+#       [--observability-endpoint=<url>] [--force]
+#
+# --observability-key-file=FILE  The key is the first line of FILE. FILE must
+#     be a regular file (not a symlink) owned by root with no group/other
+#     permission bits (chmod 600). setup.sh always passes the key this way.
+# --observability-key=KEY        Deprecated: the key is on the command line,
+#     where `ps` shows it to every user. Still accepted, with a warning.
+#     Giving both flags is an error.
+#
+# The key never reaches another command's argv: the validator reads it on
+# stdin and the env file is written with printf, a bash built-in.
 #############################################
 
 set -euo pipefail
@@ -34,15 +46,21 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TEMPLATE_DIR="${TEMPLATE_DIR:-$(dirname "$SCRIPT_DIR")/templates}"
 OBS_TEMPLATE_DIR="$TEMPLATE_DIR/observability"
 
+# shellcheck source=lib/secret-file.sh
+source "$(dirname "$SCRIPT_DIR")/lib/secret-file.sh"
+
 PROVIDER=""
 KEY=""
+KEY_FILE=""
+KEY_ON_ARGV=false
 ENDPOINT=""
 FORCE=false
 
 for arg in "$@"; do
     case "$arg" in
         --provider=*) PROVIDER="${arg#*=}" ;;
-        --observability-key=*) KEY="${arg#*=}" ;;
+        --observability-key=*) KEY="${arg#*=}" KEY_ON_ARGV=true ;;
+        --observability-key-file=*) KEY_FILE="${arg#*=}" ;;
         --observability-endpoint=*) ENDPOINT="${arg#*=}" ;;
         --force) FORCE=true ;;
     esac
@@ -60,6 +78,23 @@ log_error() { echo -e "${RED}[ERROR]${NC} $1"; }
 
 # ── argument validation ─────────────────────────────────────────────────────
 
+# Sets KEY from --observability-key-file= (checked by dh_read_secret_file), or
+# warns that the deprecated --observability-key= left it visible in ps.
+# Giving both is an error. Usage: read_key
+read_key() {
+    if [[ -n "$KEY_FILE" && "$KEY_ON_ARGV" == true ]]; then
+        log_error "Use either --observability-key= or --observability-key-file=, not both"
+        exit 1
+    fi
+    if [[ -n "$KEY_FILE" ]]; then
+        dh_read_secret_file "$KEY_FILE" KEY "observability key" || exit 1
+    elif [[ "$KEY_ON_ARGV" == true ]]; then
+        log_warn "--observability-key= puts the key on the command line, where ps shows it to every user; use --observability-key-file=FILE (chmod 600)"
+    fi
+}
+
+# Checks provider, templates, key and endpoint; exits 1 on the first problem.
+# Usage: validate_args
 validate_args() {
     if [[ -z "$PROVIDER" ]]; then
         log_error "Missing --provider=<name>. Supported: ${SUPPORTED_PROVIDERS}"
@@ -82,8 +117,9 @@ validate_args() {
         fi
     done
 
+    read_key
     if [[ -z "$KEY" ]]; then
-        log_error "Missing --observability-key=<key>"
+        log_error "Missing --observability-key-file=<file> (or the deprecated --observability-key=<key>)"
         exit 1
     fi
 
@@ -97,8 +133,9 @@ validate_args() {
             ;;
     esac
 
-    # Validator gets both values; providers that only use $1 ignore $2.
-    if ! bash "$validate_tmpl" "$KEY" "$ENDPOINT"; then
+    # The validator reads the key on stdin (printf is a built-in, so the key
+    # is on no argv) and gets the endpoint, which is not secret, as $1.
+    if ! printf '%s' "$KEY" | bash "$validate_tmpl" "$ENDPOINT"; then
         # validator prints its own error
         exit 1
     fi
