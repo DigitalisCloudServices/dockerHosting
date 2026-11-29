@@ -266,7 +266,7 @@ dockerHosting/
 │   ├── configure-firewall.sh         # UFW: default-deny inbound + egress allow-list
 │   ├── harden-kernel.sh              # sysctl: ASLR, SYN cookies, BPF, ptrace
 │   ├── harden-docker.sh              # Docker daemon: icc=false, seccomp, userns-remap
-│   ├── harden-shared-memory.sh       # /dev/shm: noexec, nodev, nosuid
+│   ├── harden-shared-memory.sh       # /dev/shm: noexec, nodev, nosuid, size
 │   ├── harden-ssh.sh                 # SSH: key-only, strong ciphers, no forwarding
 │   ├── harden-bootloader.sh          # GRUB password (optional, CIS 1.4)
 │   ├── harden-compose.sh             # Generate docker-compose.override.yml with cap_drop/no-new-privileges
@@ -368,6 +368,27 @@ sudo ./scripts/scan-image.sh --severity CRITICAL,HIGH --ignore-unfixed myimage:t
 # Force re-run a specific step without re-running setup in full
 sudo ./setup.sh --force=ntp
 sudo ./setup.sh --force=apparmor,firewall
+```
+
+### Docker daemon and /dev/shm options
+
+`scripts/harden-docker.sh` merges its hardened keys into `/etc/docker/daemon.json` with `jq` (installed if missing). Its keys win; any other key already there (`data-root`, `registry-mirrors`, ...) is kept. A `daemon.json` that is not valid JSON stops the script before anything changes. The file is written atomically (mode 0644) after a timestamped backup, and Docker is only restarted when the merged result differs from the current file (or with `--force`). On a hardened host a re-run keeps the current userns-remap setting unless `--userns-remap=yes|no` is given.
+
+`scripts/harden-shared-memory.sh` replaces every `/dev/shm` line in `/etc/fstab` with one hardened tmpfs line (backup in `/etc/fstab.backup`, atomic rename) and remounts. It does nothing when fstab already has exactly the wanted line and the mount matches, so a changed variable takes effect on the next run.
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `DH_DOCKER_DATA_ROOT` | unset | Absolute path written as `data-root` in `daemon.json`, replacing an existing value. Unset: an existing `data-root` is kept and none is added. |
+| `DH_SHM_SIZE` | `2G` | tmpfs size for `/dev/shm`: `<n>[k\|m\|g\|t]` (e.g. `4900M`) or `<n>%` of RAM (1-100). `keep` writes the size `/dev/shm` is mounted with now. |
+| `DH_SHM_NOEXEC` | `yes` | `no` leaves `noexec` out; `nodev,nosuid` stay. |
+| `DH_USERNS_REMAP` | unset | `yes`/`no`: answers `harden-docker.sh`'s user-namespace remapping prompt, like `--userns-remap=` (the flag wins). |
+| `DH_NONINTERACTIVE` | unset | `1`: never prompt. Without `--userns-remap` or `DH_USERNS_REMAP`, `harden-docker.sh` keeps the current setting on a hardened host and otherwise defaults to `no` (logged). |
+
+With all of them unset the scripts write what they always have (`tmpfs /dev/shm tmpfs defaults,noexec,nodev,nosuid,size=2G 0 0`). They pass through `setup.sh`, e.g.:
+
+```bash
+sudo DH_DOCKER_DATA_ROOT=/opt/docker DH_SHM_SIZE=4900M DH_SHM_NOEXEC=no DH_NONINTERACTIVE=1 \
+    ./setup.sh --userns-remap=no
 ```
 
 ### Pin /etc/fstab to UUIDs
