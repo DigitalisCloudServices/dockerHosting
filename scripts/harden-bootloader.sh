@@ -53,11 +53,25 @@ echo "  The normal boot entry will still start automatically without"
 echo "  prompting for the GRUB password (only editing/recovery menus"
 echo "  require it)."
 echo ""
-read -rp "Continue? (type 'yes' to proceed) " confirm
-echo
-if [[ "$confirm" != "yes" ]]; then
-    echo "[INFO] Bootloader hardening aborted — no changes made"
+# Unattended runs: the GRUB password has to be typed, so DH_NONINTERACTIVE=1
+# never proceeds (DH_BOOTLOADER=yes is an error, anything else a no-op).
+if [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+    if [[ "${DH_BOOTLOADER:-}" == yes ]]; then
+        echo "[ERROR] DH_BOOTLOADER=yes needs a GRUB password typed at the console — run interactively" >&2
+        exit 1
+    fi
+    echo "[INFO] Non-interactive: bootloader hardening not confirmed (DH_BOOTLOADER) — no changes made"
     exit 0
+fi
+if [[ "${DH_BOOTLOADER:-}" == yes ]]; then
+    echo "[INFO] DH_BOOTLOADER=yes — proceeding"
+else
+    read -rp "Continue? (type 'yes' to proceed) " confirm
+    echo
+    if [[ "$confirm" != "yes" ]]; then
+        echo "[INFO] Bootloader hardening aborted — no changes made"
+        exit 0
+    fi
 fi
 
 # Prompt for GRUB password

@@ -331,6 +331,34 @@ jobs:
       - name: Run migrate-fstab-to-uuid tests
         run: bats tests/test_migrate_fstab_to_uuid.bats
 
+  test-setup-config:
+    name: setup.sh config tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run setup.sh config tests
+        run: bats tests/test_setup_config.bats
+
+  test-setup-email:
+    name: setup-email tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run setup-email tests
+        run: bats tests/test_setup_email.bats
+
   test-yaml:
     name: YAML validation
     runs-on: ubuntu-latest

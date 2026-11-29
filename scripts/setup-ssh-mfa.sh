@@ -49,11 +49,19 @@ echo "  WILL BE LOCKED OUT."
 echo ""
 echo "  Recommended: set up on a test account first."
 echo ""
-read -rp "Continue? (type 'yes' to proceed, anything else to abort) " confirm
-echo
-if [[ "$confirm" != "yes" ]]; then
-    echo "[INFO] SSH MFA setup aborted — no changes made"
+# DH_MFA=yes answers the confirmation; DH_NONINTERACTIVE=1 without it aborts.
+if [[ "${DH_MFA:-}" == yes ]]; then
+    echo "[INFO] DH_MFA=yes — proceeding"
+elif [[ "${DH_NONINTERACTIVE:-}" == 1 ]]; then
+    echo "[INFO] Non-interactive: SSH MFA not confirmed (set DH_MFA=yes) — no changes made"
     exit 0
+else
+    read -rp "Continue? (type 'yes' to proceed, anything else to abort) " confirm
+    echo
+    if [[ "$confirm" != "yes" ]]; then
+        echo "[INFO] SSH MFA setup aborted — no changes made"
+        exit 0
+    fi
 fi
 
 # Install libpam-google-authenticator

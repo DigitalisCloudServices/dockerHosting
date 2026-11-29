@@ -9,7 +9,7 @@
 .PHONY: help lint test test-traefik test-lib test-syntax test-args test-yaml test-pam test-hooks \
         test-fail2ban test-harden-docker test-harden-kernel test-setup-audit test-install-packages test-scan-image \
         test-firewall test-run-report test-install-observability test-configure-observability-egress \
-        test-migrate-fstab \
+        test-migrate-fstab test-setup-config test-setup-email \
         test-format test-style test-security test-complexity test-unused test-docs test-permissions \
         format coverage ci test-all check-deps install-hooks uninstall-hooks
 
@@ -48,6 +48,8 @@ help:
 	@echo "  make test-install-packages Run install-packages tests"
 	@echo "  make test-scan-image   Run image scanning tests"
 	@echo "  make test-migrate-fstab Run fstab UUID migration tests"
+	@echo "  make test-setup-config Run setup.sh --config/--non-interactive tests"
+	@echo "  make test-setup-email  Run setup-email.sh tests"
 	@echo "  make test-yaml         Run YAML validation checks"
 	@echo ""
 	@echo "Code Quality:"
@@ -111,7 +113,7 @@ lint: check-deps
 # ── tests ────────────────────────────────────────────────────────────────────
 
 # Core test suite (required checks only)
-test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-yaml test-permissions
+test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-setup-config test-setup-email test-yaml test-permissions
 	@echo "✓ All required tests passed"
 
 # Comprehensive test suite with optional quality checks
@@ -196,6 +198,14 @@ test-configure-observability-egress: check-deps
 test-migrate-fstab: check-deps
 	@echo "Running migrate-fstab-to-uuid tests..."
 	@bats tests/test_migrate_fstab_to_uuid.bats
+
+test-setup-config: check-deps
+	@echo "Running setup.sh config tests..."
+	@bats tests/test_setup_config.bats
+
+test-setup-email: check-deps
+	@echo "Running setup-email tests..."
+	@bats tests/test_setup_email.bats
 
 test-yaml: check-deps
 	@echo "Running YAML validation..."
