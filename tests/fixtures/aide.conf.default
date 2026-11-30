@@ -3,7 +3,7 @@
 # Monitors critical system files for unauthorized changes
 
 # Database paths
-database=file:/var/lib/aide/aide.db
+database_in=file:/var/lib/aide/aide.db
 database_out=file:/var/lib/aide/aide.db.new
 database_new=file:/var/lib/aide/aide.db.new
 
@@ -28,7 +28,7 @@ Logs = p+u+g+i+n+S
 Databases = p+u+g+i+n+S
 
 # Ignore these rules
-IgnoreNone =
+IgnoreNone = E
 
 # System binaries and libraries
 /bin Binlib

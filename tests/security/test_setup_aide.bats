@@ -1,6 +1,8 @@
 #!/usr/bin/env bats
 # Tests for scripts/setup-aide.sh
-#   - default aide.conf is byte-for-byte what origin/main generated
+#   - default aide.conf is byte-for-byte the fixture (AIDE 0.17+ syntax)
+#   - a generated config with pre-0.17 lines (database=, an empty group) is
+#     rewritten even without --force
 #   - DH_AIDE_EXCLUDES writes !<path> rules and drops the positive rule for
 #     exactly that path (e.g. /var/lib/docker/containers IgnoreNone)
 #   - invalid paths are rejected before anything is written
@@ -110,6 +112,25 @@ teardown() {
     [[ "$output" == *"skipping"* ]]
     assert_file_contains "$AIDE_CONF" "hand-edited"
     [ ! -e "$BATS_TEST_TMPDIR/nohup.log" ]
+}
+
+@test "setup-aide: a generated config with database= is rewritten without --force" {
+    sed -e 's/^database_in=file:/database=file:/' -e 's/^IgnoreNone = E$/IgnoreNone =/' "$FIXTURE" > "$AIDE_CONF"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"AIDE 0.17+ rejects"* ]] || return 1
+    [[ "$output" == *"re-initialising the database"* ]] || return 1
+    cmp "$FIXTURE" "$AIDE_CONF" || return 1
+}
+
+@test "setup-aide: the empty IgnoreNone group alone also triggers the rewrite, excludes kept" {
+    sed -e 's/^IgnoreNone = E$/IgnoreNone =/' "$FIXTURE" > "$AIDE_CONF"
+    DH_AIDE_EXCLUDES="/mnt/1/docker" run bash "$SCRIPT"
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"AIDE 0.17+ rejects"* ]] || return 1
+    assert_file_contains "$AIDE_CONF" "IgnoreNone = E" || return 1
+    assert_file_contains "$AIDE_CONF" "!/mnt/1/docker" || return 1
+    refute_file_contains "$AIDE_CONF" "database=file:" || return 1
 }
 
 @test "setup-aide: re-run with the same list skips, a changed list rewrites" {
