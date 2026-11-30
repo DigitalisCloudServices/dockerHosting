@@ -24,7 +24,8 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 #                     even without --force.
 #   Paths (for tests): AIDE_CONF (/etc/aide/aide.conf), AIDE_CRON_DIR
 #   (/etc/cron.daily), AIDE_LOG_DIR (/var/log/aide), AIDE_HELPER_DIR
-#   (/usr/local/bin), AIDE_INIT_SCRIPT (/tmp/aide-init-background.sh)
+#   (/usr/local/bin), AIDE_INIT_SCRIPT (/tmp/aide-init-background.sh),
+#   AIDE_SYSTEMD_DIR (/run/systemd/system: present = launch the build with systemd-run)
 #############################################
 
 set -e
@@ -41,6 +42,7 @@ AIDE_CRON_DIR="${AIDE_CRON_DIR:-/etc/cron.daily}"
 AIDE_LOG_DIR="${AIDE_LOG_DIR:-/var/log/aide}"
 AIDE_HELPER_DIR="${AIDE_HELPER_DIR:-/usr/local/bin}"
 AIDE_INIT_SCRIPT="${AIDE_INIT_SCRIPT:-/tmp/aide-init-background.sh}"
+AIDE_SYSTEMD_DIR="${AIDE_SYSTEMD_DIR:-/run/systemd/system}"
 EXCLUDES_MARKER='# Extra exclusions (DH_AIDE_EXCLUDES)'
 # Lines the generated config had before AIDE 0.17 (Debian 13 ships 0.19): `database=` (now
 # `database_in=`) and the empty group `IgnoreNone =` (now `= E`). aide --init stops with exit 17
@@ -313,9 +315,22 @@ chmod +x "$AIDE_INIT_SCRIPT"
 # Start initialization in background
 echo "[INFO] Starting AIDE database initialization in background..."
 echo "[INFO] This process will continue after setup completes (typically 5-10 minutes)"
-nohup "$AIDE_INIT_SCRIPT" > /dev/null 2>&1 &
-
-echo "[INFO] AIDE initialization started (PID: $!)"
+# Under systemd, the build runs as its own unit: a background child of this script
+# would be killed with the caller's cgroup when setup itself runs as a unit (for
+# example from systemd-run or a timer), leaving aide-init.status at "starting".
+if [[ -d "$AIDE_SYSTEMD_DIR" ]] && command -v systemd-run &> /dev/null; then
+    if systemctl is-active -q aide-init.service 2> /dev/null; then
+        echo "[INFO] AIDE initialization already running (aide-init.service)"
+    else
+        systemctl reset-failed aide-init.service 2> /dev/null || true
+        systemd-run --unit=aide-init --nice=10 --property=IOSchedulingClass=idle \
+            "$AIDE_INIT_SCRIPT" > /dev/null
+        echo "[INFO] AIDE initialization started (aide-init.service)"
+    fi
+else
+    nohup "$AIDE_INIT_SCRIPT" > /dev/null 2>&1 &
+    echo "[INFO] AIDE initialization started (PID: $!)"
+fi
 echo "[INFO] Check status: aide-init-status"
 echo "[INFO] View progress: tail -f /var/log/aide/aide-init.log"
 
