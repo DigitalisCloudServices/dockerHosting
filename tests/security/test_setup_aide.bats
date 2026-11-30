@@ -7,6 +7,7 @@
 #     exactly that path (e.g. /var/lib/docker/containers IgnoreNone)
 #   - invalid paths are rejected before anything is written
 #   - a changed list rewrites aide.conf on re-run; an unchanged one skips
+#   - under systemd the database build is its own unit (survives the caller)
 
 load '../helpers/common'
 
@@ -21,6 +22,9 @@ setup() {
     export AIDE_LOG_DIR="$root/var/log/aide"
     export AIDE_HELPER_DIR="$root/usr/local/bin"
     export AIDE_INIT_SCRIPT="$root/tmp/aide-init-background.sh"
+    # No systemd by default, so the nohup path runs (and a Linux CI host's real
+    # systemd-run is never called); the systemd tests point this at a real dir.
+    export AIDE_SYSTEMD_DIR="$root/run/systemd/system"
     mkdir -p "$(dirname "$AIDE_CONF")" "$AIDE_CRON_DIR" "$AIDE_HELPER_DIR" "$(dirname "$AIDE_INIT_SCRIPT")"
     unset DH_AIDE_EXCLUDES
 
@@ -53,6 +57,32 @@ teardown() {
         sleep 0.2
     done
     assert_file_contains "$BATS_TEST_TMPDIR/nohup.log" "$AIDE_INIT_SCRIPT"
+}
+
+@test "setup-aide: under systemd the database build runs as aide-init.service, not nohup" {
+    mkdir -p "$AIDE_SYSTEMD_DIR"
+    create_call_log_mock systemd-run "$BATS_TEST_TMPDIR/systemd-run.log"
+    printf '#!/bin/bash\necho "$*" >> "%s"\n[[ "$1" == is-active ]] && exit 3\nexit 0\n' \
+        "$BATS_TEST_TMPDIR/systemctl.log" > "$MOCK_BIN/systemctl"
+    chmod +x "$MOCK_BIN/systemctl"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"started (aide-init.service)"* ]] || return 1
+    assert_file_contains "$BATS_TEST_TMPDIR/systemd-run.log" "--unit=aide-init" || return 1
+    assert_file_contains "$BATS_TEST_TMPDIR/systemd-run.log" "$AIDE_INIT_SCRIPT" || return 1
+    assert_file_contains "$BATS_TEST_TMPDIR/systemctl.log" "reset-failed aide-init.service" || return 1
+    [ ! -e "$BATS_TEST_TMPDIR/nohup.log" ] || return 1
+}
+
+@test "setup-aide: a build already running (aide-init.service active) is not started twice" {
+    mkdir -p "$AIDE_SYSTEMD_DIR"
+    create_call_log_mock systemd-run "$BATS_TEST_TMPDIR/systemd-run.log"
+    create_call_log_mock systemctl "$BATS_TEST_TMPDIR/systemctl.log"
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"already running"* ]] || return 1
+    [ ! -e "$BATS_TEST_TMPDIR/systemd-run.log" ] || return 1
+    [ ! -e "$BATS_TEST_TMPDIR/nohup.log" ] || return 1
 }
 
 @test "setup-aide: excluding /var/lib/docker/containers drops IgnoreNone and adds !rule" {
