@@ -31,7 +31,7 @@
 #   --channel <name>         Release channel — branch name + qualifier, e.g. main-latest, main-1.2.3 (default: main-latest) [production only]
 #   --ar-registry <host>     Artifact Registry hostname (default: europe-west2-docker.pkg.dev) [production only]
 #   --artifact-aes-key-file <path>          AES-256 key file for artifact decryption (base64) [production only]
-#   --artifact-signing-pub-key-file <path>  RSA public key file for artifact verification (PEM) [production only]
+#   --artifact-signing-pub-key-file <path>  Signing public key(s) for artifact verification (PEM; ML-DSA-87, ECDSA P-384, legacy RSA) [production only]
 #   --env-file <path>        Path to a KEY=VALUE file merged into .env after deploy-site's own
 #                            keys are written. Blank lines and lines starting with '#' are ignored.
 #                            Values overwrite anything already present in .env.
@@ -635,7 +635,7 @@ gather_interactive() {
                 ARTIFACT_AES_KEY_FILE="$input_key" ||
                 log_warn "File not found: $input_key — skipping"
         fi
-        read -rp "Path to RSA public key file (PEM) [blank to skip]: " input_key
+        read -rp "Path to signing public key file (PEM) [blank to skip]: " input_key
         if [[ -n "$input_key" ]]; then
             [[ -f "$input_key" ]] &&
                 ARTIFACT_SIGNING_PUB_KEY_FILE="$input_key" ||

@@ -70,7 +70,7 @@ Use this prompt with AI to migrate site repository CI workflows to the new struc
 - `path`: Full path to a tar.gz file within bucket — only for `type: gcs`
 - `url`: Full HTTPS URL — only for `type: http` or `https`
 - `directory`: Absolute filesystem path to pre-existing directory — only for `type: local`
-- `signed`: Boolean (default `true`) — artifact includes RSA signature (not applicable to `type: local`)
+- `signed`: Boolean (default `true`) — artifact is signed (ML-DSA-87 + ECDSA P-384; legacy RSA during migration) (not applicable to `type: local`)
 - `encrypted`: Boolean (default `true`) — artifact content is AES-encrypted (not applicable to `type: local`)
 
 **Note**: For `type: local`, the directory must already exist on the server filesystem (e.g., NFS mount, external dependency).
