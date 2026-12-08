@@ -24,13 +24,23 @@ setup() {
     export HARDENED_CONF="$SSHD_CONFIG_D/99-hardening.conf"
     export IGNOREIP_CONF="$F2B_JAIL_D/00-ignoreip.conf"
 
-    mkdir -p "$SSHD_CONFIG_D" "$F2B_JAIL_D" "$(dirname "$SSHD_CONFIG")"
+    export CRYPTO_CONF="$SSHD_CONFIG_D/10-dockerhosting-crypto.conf"
+    export SSH_HOSTKEY_DIR="$BATS_TEST_TMPDIR/hostkeys"
+    export SSH_HOME_ROOT="$BATS_TEST_TMPDIR/home"
+    export ROOT_HOME="$BATS_TEST_TMPDIR/root"
+    mkdir -p "$SSHD_CONFIG_D" "$F2B_JAIL_D" "$(dirname "$SSHD_CONFIG")" \
+        "$SSH_HOSTKEY_DIR" "$SSH_HOME_ROOT" "$ROOT_HOME"
     printf "# fixture sshd_config\n" > "$SSHD_CONFIG"
 
     # Mocks
     create_mock "sshd"           # sshd -t  →  always valid
     create_mock "systemctl"      # systemctl reload sshd
     create_mock "fail2ban-client"  # present + exits 0 so the fail2ban branch runs
+    # `ssh -Q kex|key-sig`: an OpenSSH 10 algorithm list (ML-KEM supported)
+    create_mock_with_body "ssh" 'case "$2" in
+        kex) printf "%s\n" mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com curve25519-sha256 curve25519-sha256@libssh.org diffie-hellman-group16-sha512 diffie-hellman-group18-sha512 ;;
+        key-sig) printf "%s\n" ssh-ed25519 ssh-ed25519-cert-v01@openssh.com sk-ssh-ed25519@openssh.com sk-ssh-ed25519-cert-v01@openssh.com ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ecdsa-sha2-nistp256@openssh.com rsa-sha2-512 rsa-sha2-256 rsa-sha2-512-cert-v01@openssh.com rsa-sha2-256-cert-v01@openssh.com ;;
+    esac'
 
     # Patch the script to use temp paths.  Two-phase sed: first replace the
     # real paths with unique placeholders (longest match first so prefixes
@@ -226,4 +236,143 @@ teardown() {
     # The fixture path embeds the basename so assert it ends in 00-ignoreip.conf
     [ "${IGNOREIP_CONF##*/}" = "00-ignoreip.conf" ]
     assert_file_exists "$IGNOREIP_CONF"
+}
+
+
+# ── cryptography drop-in (post-quantum, RSA deprecation) ─────────────────────
+
+_add_key() { # <user|root> <type> [bits]
+    local home="$SSH_HOME_ROOT/$1"
+    [[ "$1" == root ]] && home="$ROOT_HOME"
+    mkdir -p "$home/.ssh"
+    ssh-keygen -q -t "$2" ${3:+-b "$3"} -N "" -C "$1-$2-key" -f "$BATS_TEST_TMPDIR/k-$1-$2"
+    cat "$BATS_TEST_TMPDIR/k-$1-$2.pub" >> "$home/.ssh/authorized_keys"
+}
+
+@test "harden-ssh: crypto drop-in puts the ML-KEM hybrid key exchange first" {
+    bash "$HARDEN_SCRIPT" --force
+    grep -q "^KexAlgorithms mlkem768x25519-sha256,sntrup761x25519-sha512," "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: crypto drop-in drops diffie-hellman-group-exchange" {
+    bash "$HARDEN_SCRIPT" --force
+    ! grep -q "diffie-hellman-group-exchange" "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: algorithms this OpenSSH lacks are left out (older OpenSSH without ML-KEM)" {
+    create_mock_with_body "ssh" '[[ "$2" == kex ]] && printf "%s\n" sntrup761x25519-sha512@openssh.com curve25519-sha256; exit 0'
+    bash "$HARDEN_SCRIPT" --force
+    grep -qx "KexAlgorithms sntrup761x25519-sha512@openssh.com,curve25519-sha256" "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: Ed25519 first for host keys and user keys; SHA-1 ssh-rsa never offered" {
+    bash "$HARDEN_SCRIPT" --force
+    grep -q "^HostKeyAlgorithms ssh-ed25519," "$CRYPTO_CONF"
+    grep -q "^PubkeyAcceptedAlgorithms ssh-ed25519," "$CRYPTO_CONF"
+    ! grep -qE '(^| |,)ssh-rsa(,|$)' "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: RSA (SHA-2) still accepted by default so nobody is locked out" {
+    bash "$HARDEN_SCRIPT" --force
+    grep -q "^PubkeyAcceptedAlgorithms .*rsa-sha2-512" "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: DH_SSH_ALLOW_RSA=no removes RSA host and user key algorithms" {
+    touch "$SSH_HOSTKEY_DIR/ssh_host_rsa_key"
+    DH_SSH_ALLOW_RSA=no bash "$HARDEN_SCRIPT" --force
+    ! grep -q "rsa" "$CRYPTO_CONF"
+}
+
+@test "harden-ssh: generates an Ed25519 host key when missing and lists it first" {
+    bash "$HARDEN_SCRIPT" --force
+    [ -f "$SSH_HOSTKEY_DIR/ssh_host_ed25519_key" ]
+    [ "$(grep -m1 '^HostKey ' "$CRYPTO_CONF")" = "HostKey $SSH_HOSTKEY_DIR/ssh_host_ed25519_key" ]
+}
+
+@test "harden-ssh: warns about each RSA authorized key, naming user and comment" {
+    _add_key alice ed25519
+    _add_key bob rsa 3072
+    run bash "$HARDEN_SCRIPT" --force
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"bob: RSA key (3072 bit) 'bob-rsa-key'"*"deprecated"* ]]
+    [[ "$output" != *"alice: RSA"* ]]
+    [[ "$output" == *"1 RSA SSH key(s) still in use"* ]]
+}
+
+@test "harden-ssh: RSA warning also covers root's authorized_keys" {
+    _add_key root rsa 3072
+    run bash "$HARDEN_SCRIPT" --force
+    [[ "$output" == *"root: RSA key"* ]]
+}
+
+@test "harden-ssh: no RSA warning when every key is Ed25519" {
+    _add_key alice ed25519
+    run bash "$HARDEN_SCRIPT" --force
+    [[ "$output" != *"RSA"* ]]
+}
+
+# ── in-place upgrade of an already-hardened host ──────────────────────────────
+
+_old_hardening_conf() {
+    cat > "$HARDENED_CONF" << 'EOF'
+# Authentication
+PermitRootLogin no
+
+# Cryptography
+# Only use strong ciphers, MACs, and key exchange algorithms
+Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
+MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256
+KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
+
+Match User deploy
+    PasswordAuthentication yes
+EOF
+}
+
+@test "harden-ssh: without --force, an old host gets the crypto drop-in and reloads sshd" {
+    _old_hardening_conf
+    local log="$BATS_TEST_TMPDIR/systemctl.log"
+    create_call_log_mock "systemctl" "$log"
+    run bash "$HARDEN_SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -q "^KexAlgorithms mlkem768x25519-sha256" "$CRYPTO_CONF"
+    grep -q "reload sshd" "$log"
+    [[ "$output" == *"updated in place"* ]]
+}
+
+@test "harden-ssh: in-place upgrade removes only the old generated crypto lines, keeping hand edits" {
+    _old_hardening_conf
+    bash "$HARDEN_SCRIPT"
+    ! grep -qE "^(KexAlgorithms|Ciphers|MACs) " "$HARDENED_CONF"
+    grep -q "^# Cryptography: see 10-dockerhosting-crypto.conf" "$HARDENED_CONF"
+    grep -q "^Match User deploy" "$HARDENED_CONF"
+    grep -q "PermitRootLogin no" "$HARDENED_CONF"
+}
+
+@test "harden-ssh: hand-written crypto lines in 99-hardening.conf are kept, with a warning" {
+    printf 'KexAlgorithms curve25519-sha256\n' > "$HARDENED_CONF"
+    run bash "$HARDEN_SCRIPT"
+    [ "$status" -eq 0 ]
+    grep -qx "KexAlgorithms curve25519-sha256" "$HARDENED_CONF"
+    [[ "$output" == *"overrides them"* ]]
+}
+
+@test "harden-ssh: a second run changes nothing and does not reload sshd" {
+    _old_hardening_conf
+    bash "$HARDEN_SCRIPT"
+    local log="$BATS_TEST_TMPDIR/systemctl2.log"
+    create_call_log_mock "systemctl" "$log"
+    run bash "$HARDEN_SCRIPT"
+    [ "$status" -eq 0 ]
+    [ ! -s "$log" ]
+}
+
+@test "harden-ssh: in-place upgrade is reverted when 'sshd -t' fails" {
+    _old_hardening_conf
+    cp "$HARDENED_CONF" "$BATS_TEST_TMPDIR/before.conf"
+    create_mock_with_body "sshd" 'exit 1'
+    run bash "$HARDEN_SCRIPT"
+    [ "$status" -eq 1 ]
+    [ ! -f "$CRYPTO_CONF" ]
+    cmp -s "$BATS_TEST_TMPDIR/before.conf" "$HARDENED_CONF"
 }

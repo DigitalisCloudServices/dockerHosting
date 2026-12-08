@@ -110,6 +110,7 @@ no safe default stops the run *before any step runs*, naming the key.
 | `DH_USB` | USB/removable-media hardening | `no` |
 | `DH_SUDO_USER` | existing user to add to the sudo group | none added |
 | `DH_SSH_HARDEN` | disable SSH password auth | **required** unless `ssh` is skipped; `yes` is refused at run time if no sudo user has an SSH key |
+| `DH_SSH_ALLOW_RSA` | accept RSA SSH keys | `yes` (each RSA key is reported); `no` removes RSA host and user key algorithms |
 | `DH_SSH_IGNORE_SOURCE_IP` | never-ban your SSH source IP in fail2ban | `no` |
 | `DH_SSH_IGNORE_PRIVATE_RANGES` | never-ban RFC1918 ranges | `no` |
 | `DH_MFA` | SSH TOTP second factor | `no` |
@@ -298,7 +299,7 @@ dockerHosting/
 │   ├── harden-kernel.sh              # sysctl: ASLR, SYN cookies, BPF, ptrace
 │   ├── harden-docker.sh              # Docker daemon: icc=false, seccomp, userns-remap
 │   ├── harden-shared-memory.sh       # /dev/shm: noexec, nodev, nosuid, size
-│   ├── harden-ssh.sh                 # SSH: key-only, strong ciphers, no forwarding
+│   ├── harden-ssh.sh                 # SSH: key-only, post-quantum key exchange, Ed25519 first, no forwarding
 │   ├── harden-bootloader.sh          # GRUB password (optional, CIS 1.4)
 │   ├── harden-compose.sh             # Generate docker-compose.override.yml with cap_drop/no-new-privileges
 │   ├── setup-ntp.sh                  # chrony NTP hardening (ISO A.8.17)
@@ -603,7 +604,7 @@ See [docs/compliance.md](docs/compliance.md) for full framework mapping (ISO 270
 - **Kernel hardening** — ASLR, SYN cookies, BPF/ptrace restrictions, IP spoofing protection
 - **NTP** — chrony with ≥2 agreeing pool sources; replaces systemd-timesyncd
 - **AppArmor** — mandatory access control; Docker containers confined by `docker-default` profile
-- **SSH hardening** — key-only authentication, no root login, strong ciphers, no forwarding
+- **SSH hardening** — key-only authentication, no root login, strong ciphers, no forwarding. Key exchange prefers the post-quantum hybrids `mlkem768x25519-sha256` and `sntrup761x25519-sha512` (only those the installed OpenSSH supports are listed); Ed25519 host and user keys come first. The algorithms live in `/etc/ssh/sshd_config.d/10-dockerhosting-crypto.conf`, rewritten on every run (sshd keeps the first value it reads, so it overrides `99-hardening.conf`), which brings an already-hardened host up to date without `--force`. RSA keys (SHA-2 only) are still accepted and every RSA `authorized_keys` entry is reported by user; set `DH_SSH_ALLOW_RSA=no` once all are replaced.
 - **SSH MFA** — optional TOTP second factor via `libpam-google-authenticator` (ISO A.8.5)
 - **fail2ban** — progressive bans for SSH brute-force (1 h → 2 h → 4 h → 7 days max)
 - **Audit logging** — auditd with 28+ syscall/file rules, immutable ruleset

@@ -95,7 +95,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 |---|---|---|
 | TLS for all web traffic | ✓ | Cloudflare edge AEAD ciphers, no TLS 1.0/1.1; Traefik TLS 1.3 only with ML-KEM hybrid (post-quantum) key exchange (strict SNI optional) — `templates/traefik/tls.yml` |
 | No plaintext protocols | ✓ | No FTP, Telnet, unencrypted HTTP without redirect; SSH only for admin |
-| SSH cipher strength | ✓ | ChaCha20-Poly1305, AES-GCM only; ED25519 / RSA-4096 keys — `harden-ssh.sh` |
+| SSH cipher strength | ✓ | ChaCha20-Poly1305, AES-GCM only; Ed25519 keys first (RSA deprecated, reported per user; `DH_SSH_ALLOW_RSA=no` removes it); post-quantum hybrid key exchange (ML-KEM / sntrup761) — `harden-ssh.sh` |
 | Certificate management | ~ | Let's Encrypt / Cloudflare-managed at edge; no formal certificate inventory |
 
 ### Principle 2 — Asset Protection and Resilience (✓)
@@ -177,7 +177,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 | Area | Status | Detail |
 |---|---|---|
 | MFA for administrative access | ✓ (at access layer) | MFA enforced at VPN/bastion before SSH is network-reachable; host-level TOTP (`setup-ssh-mfa.sh`) available as defence-in-depth |
-| Key-based authentication | ✓ | SSH ED25519 or RSA-4096 keys only; no password authentication over SSH |
+| Key-based authentication | ✓ | SSH keys only (Ed25519 first; RSA deprecated and reported); no password authentication over SSH |
 | PAM password policy | ✓ | 14 chars minimum; uppercase/lowercase/digit/special; 5-password history; `setup-pam-policy.sh` |
 
 ### Principle 11 — External Interface Protection (✓)

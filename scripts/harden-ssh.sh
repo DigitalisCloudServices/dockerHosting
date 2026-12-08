@@ -41,8 +41,185 @@ while [[ $# -gt 0 ]]; do
     esac
 done
 
-if [[ "$FORCE" == false ]] && [[ -f /etc/ssh/sshd_config.d/99-hardening.conf ]]; then
-    echo "[INFO] SSH already hardened (/etc/ssh/sshd_config.d/99-hardening.conf exists) — skipping (use --force to reconfigure)"
+# ── Cryptography (managed drop-in, rewritten on every run) ───────────────────
+#
+# Algorithm choices live in their own drop-in so a re-run can bring an
+# existing host up to date without touching 99-hardening.conf, which
+# operators may have edited. sshd keeps the FIRST value it reads for each
+# keyword and includes sshd_config.d/*.conf in name order, so 10- wins over
+# 99- and over any later drop-in.
+#
+# Key exchange: mlkem768x25519-sha256 (ML-KEM-768 + X25519) and
+# sntrup761x25519 are hybrid post-quantum; they come first. Host keys and
+# user keys: Ed25519 first; RSA (SHA-2 signatures only) still accepted while
+# DH_SSH_ALLOW_RSA=yes (default) so nobody is locked out — RSA keys are
+# reported on every run. DH_SSH_ALLOW_RSA=no removes RSA entirely.
+
+CRYPTO_CONF=/etc/ssh/sshd_config.d/10-dockerhosting-crypto.conf
+HARDENING_CONF=/etc/ssh/sshd_config.d/99-hardening.conf
+SSH_HOSTKEY_DIR="${SSH_HOSTKEY_DIR:-/etc/ssh}"
+SSH_HOME_ROOT="${SSH_HOME_ROOT:-/home}"
+ROOT_HOME="${ROOT_HOME:-/root}"
+DH_SSH_ALLOW_RSA="${DH_SSH_ALLOW_RSA:-yes}"
+
+KEX_WANTED=(mlkem768x25519-sha256 sntrup761x25519-sha512 sntrup761x25519-sha512@openssh.com
+    curve25519-sha256 curve25519-sha256@libssh.org diffie-hellman-group18-sha512 diffie-hellman-group16-sha512)
+CIPHERS="chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr"
+MACS="hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256"
+SIG_WANTED=(ssh-ed25519 ssh-ed25519-cert-v01@openssh.com sk-ssh-ed25519@openssh.com sk-ssh-ed25519-cert-v01@openssh.com
+    ecdsa-sha2-nistp256 ecdsa-sha2-nistp384 ecdsa-sha2-nistp521 sk-ecdsa-sha2-nistp256@openssh.com)
+if [[ "$DH_SSH_ALLOW_RSA" != no ]]; then
+    SIG_WANTED+=(rsa-sha2-512 rsa-sha2-256 rsa-sha2-512-cert-v01@openssh.com rsa-sha2-256-cert-v01@openssh.com)
+fi
+
+# Comma list of the given algorithms that this OpenSSH supports (ssh -Q
+# <kind>), in the order given. An older OpenSSH without ML-KEM would refuse
+# the whole config if it named an algorithm it does not know.
+_supported() {
+    local kind="$1" have a out=()
+    shift
+    have="$(ssh -Q "$kind" 2> /dev/null || true)"
+    for a in "$@"; do
+        if [[ -z "$have" ]] || grep -qxF "$a" <<< "$have"; then
+            out+=("$a")
+        fi
+    done
+    local IFS=,
+    echo "${out[*]}"
+}
+
+ensure_ed25519_host_key() {
+    local key="$SSH_HOSTKEY_DIR/ssh_host_ed25519_key"
+    [[ -f "$key" ]] && return 0
+    ssh-keygen -q -t ed25519 -N "" -f "$key"
+    echo "[INFO] Generated Ed25519 host key: $key"
+}
+
+render_crypto_conf() {
+    local kex sigs
+    kex="$(_supported kex "${KEX_WANTED[@]}")"
+    sigs="$(_supported key-sig "${SIG_WANTED[@]}")"
+    echo "# SSH cryptography — managed by dockerHosting harden-ssh.sh, rewritten on every run."
+    echo "# Loaded before 99-hardening.conf; sshd keeps the first value it reads."
+    echo "# Post-quantum hybrid key exchange first; Ed25519 host and user keys first."
+    echo "KexAlgorithms $kex"
+    echo "Ciphers $CIPHERS"
+    echo "MACs $MACS"
+    echo "HostKey $SSH_HOSTKEY_DIR/ssh_host_ed25519_key"
+    [[ -f "$SSH_HOSTKEY_DIR/ssh_host_ecdsa_key" ]] && echo "HostKey $SSH_HOSTKEY_DIR/ssh_host_ecdsa_key"
+    if [[ "$DH_SSH_ALLOW_RSA" != no && -f "$SSH_HOSTKEY_DIR/ssh_host_rsa_key" ]]; then
+        echo "# RSA host key kept so clients that only know it are not refused (deprecated)."
+        echo "HostKey $SSH_HOSTKEY_DIR/ssh_host_rsa_key"
+    fi
+    echo "HostKeyAlgorithms $sigs"
+    echo "PubkeyAcceptedAlgorithms $sigs"
+}
+
+CRYPTO_PREVIOUS=""
+CRYPTO_CHANGED=false
+
+write_crypto_conf() {
+    local new
+    mkdir -p "$(dirname "$CRYPTO_CONF")"
+    new="$(render_crypto_conf)"
+    if [[ -f "$CRYPTO_CONF" ]]; then
+        CRYPTO_PREVIOUS="$(cat "$CRYPTO_CONF")"
+        [[ "$CRYPTO_PREVIOUS" == "$new" ]] && return 0
+    fi
+    printf '%s\n' "$new" > "$CRYPTO_CONF"
+    chmod 644 "$CRYPTO_CONF"
+    CRYPTO_CHANGED=true
+    echo "[INFO] Wrote SSH cryptography drop-in: $CRYPTO_CONF"
+}
+
+revert_crypto_conf() {
+    if [[ -n "$CRYPTO_PREVIOUS" ]]; then
+        printf '%s\n' "$CRYPTO_PREVIOUS" > "$CRYPTO_CONF"
+    else
+        rm -f "$CRYPTO_CONF"
+    fi
+}
+
+# Reports RSA and DSA keys in root's and every home's authorized_keys. RSA
+# keys still work (unless DH_SSH_ALLOW_RSA=no); DSA keys no longer do.
+audit_authorized_keys() {
+    local f user line bits type comment rsa=0
+    for f in "$ROOT_HOME"/.ssh/authorized_keys "$ROOT_HOME"/.ssh/authorized_keys2 \
+        "$SSH_HOME_ROOT"/*/.ssh/authorized_keys "$SSH_HOME_ROOT"/*/.ssh/authorized_keys2; do
+        [[ -f "$f" ]] || continue
+        user="${f%/.ssh/*}"
+        user="${user##*/}"
+        while read -r line; do
+            [[ -n "$line" ]] || continue
+            bits="${line%% *}"
+            type="${line##*(}"
+            type="${type%)}"
+            comment="$(awk '{ $1 = ""; $2 = ""; $NF = ""; sub(/^ +/, ""); sub(/ +$/, ""); print }' <<< "$line")"
+            case "$type" in
+                RSA)
+                    rsa=$((rsa + 1))
+                    if [[ "$DH_SSH_ALLOW_RSA" == no ]]; then
+                        echo "[WARN] $user: RSA key (${bits} bit) '${comment}' in $f is NO LONGER ACCEPTED (DH_SSH_ALLOW_RSA=no)"
+                    else
+                        echo "[WARN] $user: RSA key (${bits} bit) '${comment}' in $f — deprecated, replace it with: ssh-keygen -t ed25519"
+                    fi
+                    ;;
+                DSA)
+                    echo "[WARN] $user: DSA key '${comment}' in $f cannot log in (OpenSSH no longer supports DSA)"
+                    ;;
+            esac
+        done < <(ssh-keygen -lf "$f" 2> /dev/null || true)
+    done
+    if [[ "$rsa" -gt 0 && "$DH_SSH_ALLOW_RSA" != no ]]; then
+        echo "[WARN] $rsa RSA SSH key(s) still in use. They keep working for now; set DH_SSH_ALLOW_RSA=no once all are replaced."
+    fi
+}
+
+# Removes the crypto lines that older versions of this script wrote into
+# 99-hardening.conf (10-dockerhosting-crypto.conf replaces them). Only the
+# exact generated lines are removed; anything hand-edited is left in place.
+LEGACY_CHANGED=false
+LEGACY_PREVIOUS=""
+strip_legacy_crypto_lines() {
+    [[ -f "$HARDENING_CONF" ]] || return 0
+    grep -qxF "KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256" \
+        "$HARDENING_CONF" || {
+        grep -qE '^(KexAlgorithms|Ciphers|MACs|HostKey|HostKeyAlgorithms|PubkeyAcceptedAlgorithms) ' "$HARDENING_CONF" &&
+            echo "[WARN] $HARDENING_CONF sets its own crypto lines; $CRYPTO_CONF overrides them (sshd keeps the first value)"
+        return 0
+    }
+    LEGACY_PREVIOUS="$(cat "$HARDENING_CONF")"
+    grep -vxF \
+        -e "# Only use strong ciphers, MACs, and key exchange algorithms" \
+        -e "Ciphers $CIPHERS" \
+        -e "MACs $MACS" \
+        -e "KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256" \
+        "$HARDENING_CONF" |
+        sed 's|^# Cryptography$|# Cryptography: see 10-dockerhosting-crypto.conf|' > "$HARDENING_CONF.tmp"
+    mv "$HARDENING_CONF.tmp" "$HARDENING_CONF"
+    chmod 644 "$HARDENING_CONF"
+    LEGACY_CHANGED=true
+    echo "[INFO] Moved the crypto settings out of $HARDENING_CONF into $CRYPTO_CONF"
+}
+
+ensure_ed25519_host_key
+write_crypto_conf
+audit_authorized_keys
+
+if [[ "$FORCE" == false ]] && [[ -f "$HARDENING_CONF" ]]; then
+    strip_legacy_crypto_lines
+    if [[ "$CRYPTO_CHANGED" == true || "$LEGACY_CHANGED" == true ]]; then
+        if sshd -t; then
+            systemctl reload sshd
+            echo "[INFO] SSH cryptography updated in place (post-quantum key exchange, Ed25519 first)"
+        else
+            echo "[ERROR] SSH configuration test failed — reverting the cryptography update"
+            revert_crypto_conf
+            [[ "$LEGACY_CHANGED" == true ]] && printf '%s\n' "$LEGACY_PREVIOUS" > "$HARDENING_CONF"
+            exit 1
+        fi
+    fi
+    echo "[INFO] SSH already hardened ($HARDENING_CONF exists) — skipping the rest (use --force to reconfigure)"
     exit 0
 fi
 
@@ -68,11 +245,7 @@ ChallengeResponseAuthentication no
 KbdInteractiveAuthentication no
 UsePAM yes
 
-# Cryptography
-# Only use strong ciphers, MACs, and key exchange algorithms
-Ciphers chacha20-poly1305@openssh.com,aes256-gcm@openssh.com,aes128-gcm@openssh.com,aes256-ctr,aes192-ctr,aes128-ctr
-MACs hmac-sha2-512-etm@openssh.com,hmac-sha2-256-etm@openssh.com,hmac-sha2-512,hmac-sha2-256
-KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256
+# Cryptography: see 10-dockerhosting-crypto.conf
 
 # Connection settings
 LoginGraceTime 30
@@ -135,6 +308,7 @@ else
     echo "[ERROR] SSH configuration test failed!"
     echo "[ERROR] Reverting changes..."
     rm -f /etc/ssh/sshd_config.d/99-hardening.conf
+    revert_crypto_conf
     exit 1
 fi
 
@@ -206,6 +380,7 @@ echo "[INFO] ══════════════════════�
 echo ""
 echo "[WARN] IMPORTANT: Before logging out, test SSH access in a NEW terminal!"
 echo "[WARN] Key changes applied:"
+echo "  - Post-quantum hybrid key exchange (ML-KEM / sntrup761) preferred; Ed25519 keys first"
 echo "  - Root login disabled"
 echo "  - Password authentication disabled (SSH keys only)"
 echo "  - Maximum 3 authentication attempts"

@@ -88,7 +88,7 @@ The main limitations are: pseudonymisation is application-level (not addressable
 
 | Measure | Status | Detail |
 |---|---|---|
-| Encryption in transit | ✓ | AEAD-only TLS at the Cloudflare edge; TLS 1.3 only with ML-KEM hybrid key exchange at Traefik, backend certificates verified against each site's CA; SSH with ChaCha20-Poly1305/AES-GCM — `harden-ssh.sh` |
+| Encryption in transit | ✓ | AEAD-only TLS at the Cloudflare edge; TLS 1.3 only with ML-KEM hybrid key exchange at Traefik, backend certificates verified against each site's CA; SSH with ChaCha20-Poly1305/AES-GCM and post-quantum hybrid key exchange — `harden-ssh.sh` |
 | Encryption at rest — block device | ✓ (at correct layer) | VM hypervisor manages block device encryption; assumed in place — must be confirmed per deployment |
 | Encryption at rest — application data | ✓ (at correct layer) | Each application implements encryption at rest for personal data; out of infrastructure scope |
 | Pseudonymisation | Out of scope | Application-level data design decision; not addressable by infrastructure scripts |
