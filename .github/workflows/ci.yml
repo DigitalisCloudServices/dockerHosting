@@ -419,6 +419,20 @@ jobs:
       - name: Run setup-aide tests
         run: bats tests/security/test_setup_aide.bats
 
+  test-harden-ssh:
+    name: SSH hardening tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run harden-ssh tests
+        run: bats tests/security/test_harden_ssh.bats
+
   test-yaml:
     name: YAML validation
     runs-on: ubuntu-latest
