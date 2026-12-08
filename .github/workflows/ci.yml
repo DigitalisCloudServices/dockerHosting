@@ -433,6 +433,20 @@ jobs:
       - name: Run harden-ssh tests
         run: bats tests/security/test_harden_ssh.bats
 
+  test-setup-ssl:
+    name: setup-ssl (ECDSA certificate) tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install bats-core
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bats
+
+      - name: Run setup-ssl tests
+        run: bats tests/security/test_setup_ssl.bats
+
   test-yaml:
     name: YAML validation
     runs-on: ubuntu-latest

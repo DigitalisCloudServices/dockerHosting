@@ -9,7 +9,7 @@
 .PHONY: help lint test test-traefik test-lib test-syntax test-args test-yaml test-pam test-hooks \
         test-fail2ban test-harden-docker test-harden-shm test-harden-kernel test-setup-audit test-install-packages test-scan-image \
         test-firewall test-run-report test-install-observability test-configure-observability-egress \
-        test-migrate-fstab test-setup-config test-setup-email test-auto-updates test-aide \
+        test-migrate-fstab test-setup-config test-setup-email test-auto-updates test-aide test-setup-ssl \
         test-format test-style test-security test-complexity test-unused test-docs test-permissions \
         format coverage ci test-all check-deps install-hooks uninstall-hooks
 
@@ -53,6 +53,7 @@ help:
 	@echo "  make test-setup-email  Run setup-email.sh tests"
 	@echo "  make test-auto-updates Run unattended-upgrades config tests"
 	@echo "  make test-aide         Run AIDE config tests"
+	@echo "  make test-setup-ssl    Run setup-ssl (ECDSA certificate) tests"
 	@echo "  make test-yaml         Run YAML validation checks"
 	@echo ""
 	@echo "Code Quality:"
@@ -116,7 +117,7 @@ lint: check-deps
 # ── tests ────────────────────────────────────────────────────────────────────
 
 # Core test suite (required checks only)
-test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-shm test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-setup-config test-setup-email test-auto-updates test-aide test-yaml test-permissions
+test: lint test-syntax test-args test-traefik test-lib test-pam test-hooks test-fail2ban test-harden-docker test-harden-shm test-harden-kernel test-setup-audit test-harden-ssh test-install-packages test-scan-image test-firewall test-run-report test-install-observability test-configure-observability-egress test-migrate-fstab test-setup-config test-setup-email test-auto-updates test-aide test-setup-ssl test-yaml test-permissions
 	@echo "✓ All required tests passed"
 
 # Comprehensive test suite with optional quality checks
@@ -221,6 +222,10 @@ test-auto-updates: check-deps
 test-aide: check-deps
 	@echo "Running setup-aide tests..."
 	@bats tests/security/test_setup_aide.bats
+
+test-setup-ssl: check-deps
+	@echo "Running setup-ssl tests..."
+	@bats tests/security/test_setup_ssl.bats
 
 test-yaml: check-deps
 	@echo "Running YAML validation..."
