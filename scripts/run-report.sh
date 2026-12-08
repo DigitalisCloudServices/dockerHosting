@@ -319,8 +319,22 @@ section_traefik_routes() {
     fi
     count=$(find "$dir" -type f \( -name '*.yml' -o -name '*.yaml' \) 2> /dev/null | wc -l | tr -d ' ')
     body=$(_capture_traefik_routes "$dir")
-    summary="${count} dynamic config file(s)"
+    summary="${count} dynamic config file(s); $(_traefik_tls_posture "$dir")"
     emit_section "8" "Traefik dynamic routes" "$summary" "$body"
+}
+
+# One-line TLS posture: policy in force, and sites whose backend
+# certificate Traefik verifies (rootCAs) or skips (insecureSkipVerify).
+_traefik_tls_posture() {
+    local dir="$1" policy verified unverified
+    if grep -q "minVersion: VersionTLS13" "$dir/tls.yml" 2> /dev/null; then
+        policy="TLS 1.3 policy"
+    else
+        policy="NO TLS 1.3 policy"
+    fi
+    verified=$(grep -l "rootCAs:" "$dir"/*.yml 2> /dev/null | wc -l | tr -d ' ')
+    unverified=$(grep -l "insecureSkipVerify: true" "$dir"/*.yml 2> /dev/null | wc -l | tr -d ' ')
+    echo "${policy}; backend cert verified: ${verified}, NOT verified: ${unverified}"
 }
 
 _capture_traefik_routes() {

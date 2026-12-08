@@ -93,7 +93,7 @@ The main blockers for PCI attestation are: Docker container egress at host level
 |---|---|---|
 | 2.2.1 — Hardening standards per component type | ✓ | Extensive hardening scripts for kernel, SSH, Docker, PAM, AppArmor |
 | 2.2.4 — Only necessary services / functions enabled | ✓ | Docker-only model; `NoNewPrivileges=true`, `PrivateTmp=true` in systemd |
-| 2.2.7 — All non-console admin access encrypted | ✓ | SSH only (key-based); Traefik dashboard on port 8080 protected by BasicAuth with a cryptographically random password (`openssl rand -hex 20`; 160 bits of entropy — between AES-128 and AES-256 in key strength) APR1-hashed, generated at install — `install-traefik.sh`; network-level block pending (G2) |
+| 2.2.7 — All non-console admin access encrypted | ✓ | SSH only (key-based); Traefik dashboard on port 8080 protected by BasicAuth with a cryptographically random password (`openssl rand -hex 20`; 160 bits of entropy — between AES-128 and AES-256 in key strength) bcrypt-hashed, generated at install — `install-traefik.sh`; network-level block pending (G2) |
 | 2.3.1 — Wireless environments | N/A | No wireless; server deployment |
 
 **Req 2: Good.**
@@ -102,7 +102,7 @@ The main blockers for PCI attestation are: Docker container egress at host level
 
 | Control | Status | Detail |
 |---|---|---|
-| 4.2.1 — Only trusted TLS | ✓ | TLS 1.2/1.3 at Cloudflare edge and Traefik; no TLS 1.0/1.1 |
+| 4.2.1 — Only trusted TLS | ✓ | No TLS 1.0/1.1 at the Cloudflare edge; TLS 1.3 only at Traefik (ML-KEM hybrid key exchange); backend certificates verified against the site CA where one exists |
 | 4.2.1.1 — Inventory of trusted keys/certs | ~ | Let's Encrypt / Cloudflare-managed at edge; no formal certificate inventory |
 | 4.2.2 — No insecure protocols | ✓ | SSH only (strong ciphers); no FTP, Telnet, HTTP without redirect |
 

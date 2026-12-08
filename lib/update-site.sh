@@ -891,6 +891,18 @@ _bluegreen_switch
 # Run post-start lifecycle hooks
 _run_hooks "post-start"
 
+# Keep Traefik's copy of the site's backend CA current (covers CA rotation):
+# Traefik verifies the backend certificate against it. Never fails the update.
+_sync_traefik_backend_ca() {
+    local sync_script="${SCRIPT_DIR}/../scripts/sync-traefik-backend-ca.sh" site
+    site="$(_dotenv_get COMPOSE_PROJECT_NAME || echo "${PROJECT_DIR##*/}")"
+    site="${site:-${PROJECT_DIR##*/}}"
+    [[ -f "${sync_script}" && -f "${TRAEFIK_DYNAMIC_DIR:-/etc/traefik/dynamic}/${site}.yml" ]] || return 0
+    bash "${sync_script}" "${site}" --deploy-dir "${PROJECT_DIR}" ||
+        _warn "Traefik backend CA for ${site} not applied — see the messages above"
+}
+_sync_traefik_backend_ca
+
 _log "Update complete in $(($(date +%s) - _START_TS))s."
 docker compose --project-directory "${PROJECT_DIR}" --env-file "${DOTENV}" ps
 

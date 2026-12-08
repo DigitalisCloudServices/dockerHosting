@@ -28,7 +28,7 @@ The technical measures described here are directly relevant to satisfying Articl
 
 The range reflects controls satisfied by external architecture pending deployment validation: MFA at VPN/bastion, Cloudflare + ModSecurity perimeter availability and confidentiality controls, block device encryption at the VM hypervisor, and NewRelic log retention configuration.
 
-The infrastructure provides strong coverage of Article 32(1)(b) (confidentiality, integrity, availability, resilience): TLS 1.2/1.3 in transit, encryption at rest at the correct architectural layers, comprehensive access controls, IaC-based DR (~20 min recovery), and NewRelic infrastructure monitoring. The IaC cattle model directly supports Article 32(1)(c) (ability to restore availability). Regular testing (Article 32(1)(d)) is addressed by the available tooling (lynis, docker-bench-security, Trivy) but lacks a scheduled cadence.
+The infrastructure provides strong coverage of Article 32(1)(b) (confidentiality, integrity, availability, resilience): TLS in transit (TLS 1.3 only with post-quantum ML-KEM key exchange at the origin), encryption at rest at the correct architectural layers, comprehensive access controls, IaC-based DR (~20 min recovery), and NewRelic infrastructure monitoring. The IaC cattle model directly supports Article 32(1)(c) (ability to restore availability). Regular testing (Article 32(1)(d)) is addressed by the available tooling (lynis, docker-bench-security, Trivy) but lacks a scheduled cadence.
 
 The main limitations are: pseudonymisation is application-level (not addressable by infrastructure scripts), and organisational GDPR obligations (ROPA, DPIA, breach notification procedures, DPO where required) are outside the scope of infrastructure scripts.
 
@@ -88,7 +88,7 @@ The main limitations are: pseudonymisation is application-level (not addressable
 
 | Measure | Status | Detail |
 |---|---|---|
-| Encryption in transit | ✓ | TLS 1.2/1.3 AEAD ciphers at Cloudflare edge and Traefik; SSH with ChaCha20-Poly1305/AES-GCM — `harden-ssh.sh` |
+| Encryption in transit | ✓ | AEAD-only TLS at the Cloudflare edge; TLS 1.3 only with ML-KEM hybrid key exchange at Traefik, backend certificates verified against each site's CA; SSH with ChaCha20-Poly1305/AES-GCM — `harden-ssh.sh` |
 | Encryption at rest — block device | ✓ (at correct layer) | VM hypervisor manages block device encryption; assumed in place — must be confirmed per deployment |
 | Encryption at rest — application data | ✓ (at correct layer) | Each application implements encryption at rest for personal data; out of infrastructure scope |
 | Pseudonymisation | Out of scope | Application-level data design decision; not addressable by infrastructure scripts |

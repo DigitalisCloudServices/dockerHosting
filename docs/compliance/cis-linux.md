@@ -78,7 +78,7 @@ All CIS Debian controls addressable via OS-level scripts:
 | Software and patch management | ✓ | `unattended-upgrades` daily — `setup-auto-updates.sh` |
 | Mandatory access control | ✓ | AppArmor enabled; docker-default profile on all containers — `setup-apparmor.sh` |
 | File integrity monitoring | ✓ | AIDE initialised and daily cron check — `setup-aide.sh` |
-| Cryptographic policy | ✓ | TLS 1.2/1.3 at Traefik; strong AEAD ciphers only in SSH |
+| Cryptographic policy | ✓ | TLS 1.3 only at Traefik with ML-KEM hybrid (post-quantum) key exchange; strong AEAD ciphers only in SSH |
 
 **Estimated Section 1 coverage: ~90%**
 

@@ -7,10 +7,15 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # Writes a dynamic config file that Traefik
 # hot-reloads automatically — no restart needed.
 #
-# Usage: ./add-traefik-site.sh <domain> <port> [site-name]
+# Usage: ./add-traefik-site.sh <domain> <port> [site-name] [--backend-ca <file>]
 #
 # SSL: Auto-generated self-signed cert by default.
 #      File certs used when /etc/traefik/certs/<site-name>/{fullchain,privkey}.pem exist.
+#
+# Backend TLS: with --backend-ca (or a CA already installed at
+#      /etc/traefik/certs/<site-name>/backend-ca.pem) Traefik verifies the
+#      backend certificate against it; otherwise it skips verification and
+#      warns. sync-traefik-backend-ca.sh finds a site's CA automatically.
 #############################################
 
 set -euo pipefail
@@ -38,7 +43,7 @@ _validate_inputs() {
     local domain="$1" port="$2"
 
     if [[ -z "$domain" || -z "$port" ]]; then
-        echo "Usage: $0 <domain> <port> [site-name]"
+        echo "Usage: $0 <domain> <port> [site-name] [--backend-ca <file>]"
         echo ""
         echo "  $0 example.com 3001"
         echo "  $0 example.com 3001 mysite"
@@ -93,6 +98,11 @@ _append_cert_config() {
 
     if _has_file_cert "$site_name"; then
         log_info "File cert found — adding to config"
+        if openssl x509 -in "$TRAEFIK_CERTS_DIR/${site_name}/fullchain.pem" -noout -text 2> /dev/null |
+            grep -q "Public Key Algorithm: rsaEncryption"; then
+            log_warn "The certificate for ${site_name} uses an RSA key — deprecated, reissue it as ECDSA"
+            log_warn "  (certbot: --key-type ecdsa; setup-ssl.sh now issues ECDSA P-256)"
+        fi
         cat >> "$config_file" << EOF
 
 tls:
@@ -105,6 +115,22 @@ EOF
         log_info "To use a real cert, place fullchain.pem + privkey.pem in:"
         log_info "  ${TRAEFIK_CERTS_DIR}/${site_name}/"
     fi
+}
+
+# Makes the site verify its backend certificate when a CA is given or one
+# was installed before (so re-adding a site never drops back to
+# insecureSkipVerify). --no-probe: the backend may not be up yet.
+_apply_backend_ca() {
+    local site_name="$1" ca_file="$2"
+    local installed="$TRAEFIK_CERTS_DIR/${site_name}/backend-ca.pem"
+    [[ -z "$ca_file" && -f "$installed" ]] && ca_file="$installed"
+    if [[ -z "$ca_file" ]]; then
+        log_warn "No backend CA — Traefik will not verify ${site_name}'s backend certificate."
+        log_warn "  Re-run with --backend-ca <file>, or run sync-traefik-backend-ca.sh ${site_name}"
+        return 0
+    fi
+    TRAEFIK_DYNAMIC_DIR="$TRAEFIK_DYNAMIC_DIR" TRAEFIK_CERTS_DIR="$TRAEFIK_CERTS_DIR" \
+        bash "$SCRIPT_DIR/sync-traefik-backend-ca.sh" "$site_name" --ca-file "$ca_file" --no-probe
 }
 
 _check_traefik_running() {
@@ -120,15 +146,33 @@ _check_traefik_running() {
 # ── main ─────────────────────────────────────────────────────────────────────
 
 main() {
-    local domain="${1:-}"
-    local port="${2:-}"
-    local site_name="${3:-}"
+    local positional=() backend_ca=""
+    while [[ $# -gt 0 ]]; do
+        case "$1" in
+            --backend-ca)
+                backend_ca="${2:-}"
+                if [[ -z "$backend_ca" || ! -f "$backend_ca" ]]; then
+                    log_error "--backend-ca needs an existing CA certificate file"
+                    exit 1
+                fi
+                shift 2
+                ;;
+            *)
+                positional+=("$1")
+                shift
+                ;;
+        esac
+    done
+    local domain="${positional[0]:-}"
+    local port="${positional[1]:-}"
+    local site_name="${positional[2]:-}"
 
     _validate_inputs "$domain" "$port" || exit 1
     site_name=$(_derive_site_name "$domain" "$site_name")
 
     _write_base_config "$domain" "$port" "$site_name"
     _append_cert_config "$site_name"
+    _apply_backend_ca "$site_name" "$backend_ca" || exit 1
     _check_traefik_running
 
     echo ""
