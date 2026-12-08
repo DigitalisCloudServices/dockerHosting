@@ -1192,6 +1192,15 @@ print(' '.join(bad))
         log_note "No domain set — Traefik routing skipped"
     fi
 
+    # Verified backend TLS: when the site has its own CA, Traefik checks the
+    # backend certificate against it instead of skipping verification.
+    local sync_ca_script="$SCRIPT_DIR/scripts/sync-traefik-backend-ca.sh"
+    if [[ -f "$traefik_dynamic_dir/${SITE_NAME}.yml" && -f "$sync_ca_script" ]]; then
+        TRAEFIK_DYNAMIC_DIR="$traefik_dynamic_dir" \
+            bash "$sync_ca_script" "$SITE_NAME" --deploy-dir "$DEPLOY_DIR" ||
+            log_note "Backend CA not applied yet — it is retried on every update-site.sh run"
+    fi
+
     # ════════════════════════════════════════════════════════════════════════
     # STEP 8: Log rotation + systemd updater timer
     # ════════════════════════════════════════════════════════════════════════

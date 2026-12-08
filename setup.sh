@@ -143,6 +143,7 @@ UNATTENDED RUNS
     DH_TRAEFIK_MIGRATE_NGINX     1|2|3 = migrate|skip|abort    REQUIRED only when
                                                                nginx is installed
     DH_TRAEFIK_DASHBOARD_ACCESS  blocked|any|<IPv4[/cidr]>     blocked
+    DH_TRAEFIK_SNI_STRICT        refuse no/unknown-SNI TLS     no
   Email (scripts/setup-email.sh): DH_EMAIL_TO, DH_EMAIL_FROM, DH_SMTP_HOST,
     DH_SMTP_PORT (587), DH_SMTP_AUTH (on|off), DH_SMTP_USER,
     DH_SMTP_PASSWORD_FILE (root-only file), DH_SMTP_TLS (on|off)
@@ -173,7 +174,7 @@ log_error() { echo -e "${RED}[ERROR]${NC} [$(_ts)] $1"; }
 DH_CONFIG_REFUSED_KEYS=" DH_OBSERVABILITY_KEY DH_SMTP_PASSWORD DH_HOSTNAME "
 
 # Every yes|no answer key; checked once, up front.
-DH_YESNO_KEYS="DH_ALLOW_NON_DEBIAN DH_REPO_UPDATE DH_REPO_RECLONE DH_EMAIL DH_BOOTLOADER DH_USB DH_SSH_HARDEN DH_SSH_IGNORE_SOURCE_IP DH_SSH_IGNORE_PRIVATE_RANGES DH_MFA DH_USERNS_REMAP"
+DH_YESNO_KEYS="DH_ALLOW_NON_DEBIAN DH_REPO_UPDATE DH_REPO_RECLONE DH_EMAIL DH_BOOTLOADER DH_USB DH_SSH_HARDEN DH_SSH_IGNORE_SOURCE_IP DH_SSH_IGNORE_PRIVATE_RANGES DH_MFA DH_USERNS_REMAP DH_TRAEFIK_SNI_STRICT"
 
 # Prints this host's tag for HOST_<tag>_DH_* keys: the short hostname
 # (DH_HOSTNAME overrides it), lowercased, non-alphanumerics turned into '_'.

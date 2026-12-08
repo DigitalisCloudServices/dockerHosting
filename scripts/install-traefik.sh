@@ -226,10 +226,52 @@ check_nginx_migration() {
 DASHBOARD_PASSWORD=""
 DASHBOARD_HASH=""
 
+# mkpasswd (Debian package whois) produces bcrypt hashes; Traefik's
+# basicAuth accepts them. bcrypt replaces apr1, an MD5-based scheme.
+_ensure_mkpasswd() {
+    command -v mkpasswd &> /dev/null && return 0
+    log_info "Installing whois (provides mkpasswd for bcrypt password hashes)..."
+    apt-get install -y whois > /dev/null || true
+    command -v mkpasswd &> /dev/null || {
+        log_error "mkpasswd not available — install the whois package"
+        return 1
+    }
+}
+
+# bcrypt hash of $1. The password reaches mkpasswd on stdin (printf is a
+# shell builtin), never on a command line.
+_bcrypt_hash() {
+    printf '%s' "$1" | mkpasswd -m bcrypt -R 12 -s
+}
+
 generate_dashboard_password() {
     # openssl rand avoids the tr|head SIGPIPE that breaks set -euo pipefail
     DASHBOARD_PASSWORD=$(openssl rand -hex 20)
-    DASHBOARD_HASH=$(printf '%s' "$DASHBOARD_PASSWORD" | openssl passwd -apr1 -stdin)
+    DASHBOARD_HASH=$(_bcrypt_hash "$DASHBOARD_PASSWORD")
+}
+
+# Password from an existing credentials file; empty when there is none.
+_existing_dashboard_password() {
+    [[ -f "$TRAEFIK_DIR/dashboard-credentials" ]] || return 0
+    grep "^password:" "$TRAEFIK_DIR/dashboard-credentials" | awk '{print $2}'
+}
+
+# Re-hashes the existing dashboard password with bcrypt when dashboard.yml
+# still holds an apr1 hash — no password rotation, nothing for the operator
+# to do.
+upgrade_dashboard_hash() {
+    [[ -f "$TRAEFIK_DYNAMIC_DIR/dashboard.yml" ]] || return 0
+    # shellcheck disable=SC2016 # a literal "$apr1$", not an expansion
+    grep -qF '$apr1$' "$TRAEFIK_DYNAMIC_DIR/dashboard.yml" || return 0
+    _ensure_mkpasswd || return 1
+    DASHBOARD_PASSWORD="$(_existing_dashboard_password)"
+    if [[ -z "$DASHBOARD_PASSWORD" ]]; then
+        log_warn "Dashboard uses an apr1 (MD5) hash but $TRAEFIK_DIR/dashboard-credentials has no password — re-run with --force to issue a new one"
+        return 0
+    fi
+    DASHBOARD_HASH=$(_bcrypt_hash "$DASHBOARD_PASSWORD")
+    write_dashboard_config
+    log_info "Dashboard password re-hashed with bcrypt (password unchanged)"
 }
 
 write_dashboard_config() {
@@ -381,19 +423,173 @@ write_configs() {
     render_traefik_config > "$TRAEFIK_DIR/traefik.yml"
     chmod 644 "$TRAEFIK_DIR/traefik.yml"
 
-    log_info "Writing shared middleware config..."
-    cp "$TEMPLATE_DIR/traefik/middleware.yml" "$TRAEFIK_DYNAMIC_DIR/middleware.yml"
-    chmod 644 "$TRAEFIK_DYNAMIC_DIR/middleware.yml"
+    sync_dynamic_configs
 
     # A drift-triggered reinstall re-renders the static config but must not
-    # rotate the operator's existing dashboard password.
-    if [[ "$DRIFT_REINSTALL" == true ]] && [[ -f "$TRAEFIK_DIR/dashboard-credentials" ]]; then
+    # rotate the operator's existing dashboard password; it is re-hashed with
+    # bcrypt so an old apr1 hash does not survive.
+    if [[ "$DRIFT_REINSTALL" == true ]] && [[ -n "$(_existing_dashboard_password)" ]]; then
         log_info "Drift reinstall — preserving existing dashboard credentials"
-        DASHBOARD_PASSWORD=$(grep "^password:" "$TRAEFIK_DIR/dashboard-credentials" | awk '{print $2}')
+        DASHBOARD_PASSWORD="$(_existing_dashboard_password)"
+        DASHBOARD_HASH=$(_bcrypt_hash "$DASHBOARD_PASSWORD")
+        write_dashboard_config
     else
         generate_dashboard_password
         write_dashboard_config
     fi
+}
+
+# ── TLS policy (dynamic config, hot-reloaded) ────────────────────────────────
+
+TLS_POLICY_CHANGED=false
+TLS_POLICY_BACKUP="${TRAEFIK_DIR}/tls.yml.previous"
+TLS_RELOAD_WAIT="${TLS_RELOAD_WAIT:-3}"
+
+# Copies $1 over $2 when they differ (mode 644). Returns 1 when unchanged.
+_install_if_changed() {
+    local src="$1" dest="$2"
+    [[ -f "$dest" ]] && cmp -s "$src" "$dest" && return 1
+    cp "$src" "$dest.tmp"
+    chmod 644 "$dest.tmp"
+    mv "$dest.tmp" "$dest"
+}
+
+# DH_TRAEFIK_SNI_STRICT=yes turns strict SNI on (default off: it also
+# refuses sites that use Traefik's built-in certificate).
+_sni_strict() {
+    case "${DH_TRAEFIK_SNI_STRICT:-no}" in
+        yes | true | 1) echo true ;;
+        *) echo false ;;
+    esac
+}
+
+# The TLS policy template with sniStrict set from DH_TRAEFIK_SNI_STRICT.
+render_tls_policy() {
+    sed -E "s/^( *sniStrict:) .*/\1 $(_sni_strict)/" "$TEMPLATE_DIR/traefik/tls.yml"
+}
+
+# Brings the managed dynamic files (TLS policy, shared middleware) in line
+# with the templates. Traefik hot-reloads them: no restart. The previous TLS
+# policy is kept outside the watched directory so it can be restored.
+sync_dynamic_configs() {
+    local tls_dest="$TRAEFIK_DYNAMIC_DIR/tls.yml" rendered="$TRAEFIK_DIR/tls.yml.rendered"
+    rm -f "$TLS_POLICY_BACKUP"
+    [[ -f "$tls_dest" ]] && cp "$tls_dest" "$TLS_POLICY_BACKUP"
+    render_tls_policy > "$rendered"
+    if _install_if_changed "$rendered" "$tls_dest"; then
+        TLS_POLICY_CHANGED=true
+        log_info "TLS policy written: TLS 1.3 only, ML-KEM hybrid key exchange$([[ "$(_sni_strict)" == true ]] && echo ", strict SNI")"
+    fi
+    rm -f "$rendered"
+    if _install_if_changed "$TEMPLATE_DIR/traefik/middleware.yml" "$TRAEFIK_DYNAMIC_DIR/middleware.yml"; then
+        log_info "Shared middleware config updated"
+    fi
+}
+
+# Every Host(`...`) served by the site configs, one per line.
+_site_domains() {
+    # shellcheck disable=SC2016 # backticks are literal Traefik rule syntax
+    grep -ohE 'Host\(`[^`]+`\)' "$TRAEFIK_DYNAMIC_DIR"/*.yml 2> /dev/null |
+        sed -E 's/Host\(`([^`]+)`\)/\1/' | sort -u || true
+}
+
+# One handshake against :443 with server name $1 (empty: no SNI); prints
+# the openssl output.
+_handshake() {
+    local sni=(-noservername)
+    [[ -n "$1" ]] && sni=(-servername "$1")
+    shift
+    openssl s_client -connect 127.0.0.1:443 "${sni[@]}" "$@" < /dev/null 2>&1 || true
+}
+
+# True when openssl output $1 shows a completed TLS 1.3 handshake. Note
+# "Protocol: TLSv1.3" alone proves nothing: openssl prints it for a refused
+# handshake too.
+_tls13_ok() { grep -qE '^New, TLSv1\.3, Cipher is TLS_' <<< "$1"; }
+
+# Checks the live TLS policy on :443. Returns 1 when Traefik could not build
+# it (every handshake then fails) or, with strict SNI, when any site is
+# refused; callers treat that as a broken policy and restore the old one.
+verify_tls_policy() {
+    local out domain domains
+    domains="$(_site_domains)"
+    domain="$(head -1 <<< "$domains")"
+
+    out="$(_handshake "$domain" -tls1_3)"
+    if ! _tls13_ok "$out"; then
+        if [[ -z "$domain" && "$(_sni_strict)" == true ]] && grep -q "unrecognized name" <<< "$out"; then
+            log_info "TLS policy loaded (strict SNI refuses a handshake with no server name). No site yet"
+            return 0
+        fi
+        log_error "TLS policy check failed: no TLS 1.3 handshake${domain:+ for $domain}"
+        return 1
+    fi
+    if grep -q "Negotiated TLS1.3 group: X25519MLKEM768" <<< "$out"; then
+        log_info "TLS check${domain:+ ($domain)}: TLS 1.3 with X25519MLKEM768 (post-quantum hybrid)"
+    else
+        log_warn "TLS check${domain:+ ($domain)}: TLS 1.3 works but X25519MLKEM768 was not negotiated (this host's OpenSSL may predate 3.5)"
+    fi
+    out="$(_handshake "$domain" -tls1_2)"
+    if grep -qE '^New, TLSv1\.2, Cipher is ' <<< "$out"; then
+        log_warn "TLS check: TLS 1.2 is still accepted"
+    fi
+
+    # Strict SNI refuses any site without a certificate file of its own.
+    if [[ "$(_sni_strict)" == true ]]; then
+        local refused=()
+        while IFS= read -r domain; do
+            [[ -n "$domain" ]] || continue
+            _tls13_ok "$(_handshake "$domain" -tls1_3)" || refused+=("$domain")
+        done <<< "$domains"
+        if [[ ${#refused[@]} -gt 0 ]]; then
+            log_error "Strict SNI refuses: ${refused[*]} — give each a certificate file (certs/<site>/fullchain.pem + privkey.pem) or set DH_TRAEFIK_SNI_STRICT=no"
+            return 1
+        fi
+    fi
+    return 0
+}
+
+# After Traefik has reloaded a changed policy: verify it, and restore the
+# previous one if Traefik could not build it.
+check_tls_policy() {
+    [[ "$TLS_POLICY_CHANGED" == true ]] && sleep "$TLS_RELOAD_WAIT"
+    verify_tls_policy && return 0
+    [[ "$TLS_POLICY_CHANGED" == true ]] || return 0
+    if [[ -f "$TLS_POLICY_BACKUP" ]]; then
+        cp "$TLS_POLICY_BACKUP" "$TRAEFIK_DYNAMIC_DIR/tls.yml"
+        log_error "Restored the previous TLS policy — check: docker logs traefik"
+    else
+        rm -f "$TRAEFIK_DYNAMIC_DIR/tls.yml"
+        log_error "Removed the new TLS policy (Traefik defaults apply) — check: docker logs traefik"
+    fi
+    return 1
+}
+
+# ── backend certificate verification (per site) ──────────────────────────────
+
+# For every site config whose app lives in $DEPLOYED_APPS_DIR/<site>, find
+# the site's CA and switch its backend from insecureSkipVerify to verified.
+# Never fatal: a site whose certificate does not verify keeps its settings.
+sync_backend_cas() {
+    local config site
+    for config in "$TRAEFIK_DYNAMIC_DIR"/*.yml; do
+        [[ -f "$config" ]] || continue
+        site="$(basename "$config" .yml)"
+        case "$site" in middleware | dashboard | tls) continue ;; esac
+        [[ -d "$DEPLOYED_APPS_DIR/$site" ]] || continue
+        TRAEFIK_DYNAMIC_DIR="$TRAEFIK_DYNAMIC_DIR" TRAEFIK_CERTS_DIR="$TRAEFIK_CERTS_DIR" \
+            DEPLOYED_APPS_DIR="$DEPLOYED_APPS_DIR" \
+            bash "$SCRIPT_DIR/sync-traefik-backend-ca.sh" "$site" || true
+    done
+}
+
+# Upgrade an already-running, current Traefik in place: no restart.
+upgrade_in_place() {
+    log_info "Bringing the running Traefik's dynamic config up to date..."
+    sync_dynamic_configs
+    upgrade_dashboard_hash
+    sync_backend_cas
+    check_tls_policy
 }
 
 start_traefik() {
@@ -454,7 +650,8 @@ main() {
             log_warn "Traefik ${TRAEFIK_VERSION} is running but its static config has drifted from the template — reinstalling non-interactively"
             DRIFT_REINSTALL=true
         else
-            log_info "Traefik ${TRAEFIK_VERSION} is already running — skipping (use --force to reinstall)"
+            log_info "Traefik ${TRAEFIK_VERSION} is already running — no reinstall needed (use --force to reinstall)"
+            upgrade_in_place || exit 1
             exit 0
         fi
     fi
@@ -469,9 +666,13 @@ main() {
     mkdir -p "$TRAEFIK_DYNAMIC_DIR" "$TRAEFIK_CERTS_DIR"
     chmod 750 "$TRAEFIK_DIR"
 
+    _ensure_mkpasswd || exit 1
     write_configs
     start_traefik
     verify_traefik
+    sync_backend_cas
+    TLS_POLICY_CHANGED=true
+    check_tls_policy || log_warn "Traefik is running without the dockerHosting TLS policy — fix it and re-run this script"
     if [[ "$DRIFT_REINSTALL" == true ]]; then
         log_info "Drift-triggered reinstall — skipping firewall prompt (re-run with --force interactively to review firewall rules)"
     else

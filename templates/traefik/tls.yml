@@ -1,0 +1,34 @@
+---
+# Traefik TLS policy — applies to every router (tls: {} uses "default")
+# Managed by dockerHosting — install-traefik.sh rewrites this file
+#
+# TLS 1.3 only. Its three cipher suites (AES-128-GCM, AES-256-GCM,
+# ChaCha20-Poly1305) are all AEAD and are not configurable in Go.
+#
+# curvePreferences: X25519MLKEM768 is the hybrid post-quantum key exchange
+# (ML-KEM-768, FIPS 203, combined with X25519); it is offered first so
+# recorded traffic cannot be decrypted later by a quantum computer. The
+# classical groups remain only for clients without ML-KEM.
+#
+# Every name here must be one Traefik recognises: a single unknown name makes
+# Traefik refuse to build ANY TLS config and every site goes down.
+# install-traefik.sh checks a live ML-KEM handshake after writing this file
+# and restores the previous copy if the check fails.
+#
+# sniStrict (DH_TRAEFIK_SNI_STRICT=yes; off by default): a handshake without
+# a server name, or for a name no site has a certificate for, is refused
+# instead of answered with Traefik's built-in self-signed certificate. It
+# also refuses sites that rely on that built-in certificate, so turn it on
+# only once every site has a certificate file. install-traefik.sh sets the
+# value below and checks every site after the change.
+
+tls:
+  options:
+    default:
+      minVersion: VersionTLS13
+      sniStrict: false
+      curvePreferences:
+        - X25519MLKEM768
+        - X25519
+        - CurveP256
+        - CurveP384

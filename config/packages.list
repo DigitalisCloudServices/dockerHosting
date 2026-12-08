@@ -34,8 +34,9 @@ libpam-pwquality
 certbot
 openssl
 
-# Password generation
+# Password generation / hashing (whois provides mkpasswd: bcrypt for the Traefik dashboard)
 pwgen
+whois
 
 # Log management
 logrotate

@@ -88,7 +88,7 @@ CC1–CC5 (control environment, risk assessment, policies and procedures) are or
 | CC6.2 — Control access to authorised users | ✓ | Per-site dedicated users; no shared accounts; per-command sudoers |
 | CC6.3 — Remove access when no longer required | ~ | Per-site accounts managed by `setup-docker-permissions.sh`; no automated de-provisioning workflow |
 | CC6.6 — Implement security controls to prevent exploitation of vulnerabilities | ✓ | Four-layer perimeter; kernel hardening; AppArmor; seccomp; Trivy at deploy |
-| CC6.7 — Restrict transmission of confidential information | ✓ | TLS 1.2/1.3 AEAD only; no plaintext protocols in transit |
+| CC6.7 — Restrict transmission of confidential information | ✓ | AEAD-only TLS; TLS 1.3 only with ML-KEM hybrid key exchange at the origin; no plaintext protocols in transit |
 | CC6.8 — Implement controls to prevent or detect malicious software | ✓ (at appropriate layers) | Trivy image scanning + AppArmor + seccomp + CI/CD signed artefacts + Cloudflare/ModSecurity WAF |
 
 ### CC7 — System Operations (~72% ~ ~80%)
@@ -121,7 +121,7 @@ CC1–CC5 (control environment, risk assessment, policies and procedures) are or
 
 | Control | Status | Implementation |
 |---|---|---|
-| C1.1 — Identify and maintain confidentiality protections | ✓ | TLS 1.2/1.3 in transit; block device and application-layer encryption at rest |
+| C1.1 — Identify and maintain confidentiality protections | ✓ | TLS in transit (TLS 1.3 only at the origin); block device and application-layer encryption at rest |
 | C1.2 — Dispose of confidential information in a defined manner | ~ | Servers are cattle; OS rebuild is the disposal mechanism; application data disposal is application responsibility |
 
 ---

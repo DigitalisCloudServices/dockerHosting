@@ -93,7 +93,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 
 | Area | Status | Detail |
 |---|---|---|
-| TLS for all web traffic | ✓ | TLS 1.2/1.3 at Cloudflare edge and Traefik; AEAD ciphers only; no TLS 1.0/1.1 |
+| TLS for all web traffic | ✓ | Cloudflare edge AEAD ciphers, no TLS 1.0/1.1; Traefik TLS 1.3 only with ML-KEM hybrid (post-quantum) key exchange (strict SNI optional) — `templates/traefik/tls.yml` |
 | No plaintext protocols | ✓ | No FTP, Telnet, unencrypted HTTP without redirect; SSH only for admin |
 | SSH cipher strength | ✓ | ChaCha20-Poly1305, AES-GCM only; ED25519 / RSA-4096 keys — `harden-ssh.sh` |
 | Certificate management | ~ | Let's Encrypt / Cloudflare-managed at edge; no formal certificate inventory |
@@ -187,7 +187,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 | Internet-facing boundary | ✓ | Cloudflare → Edge Firewall → ModSecurity → UFW — four-layer default-deny perimeter |
 | No unnecessary internet exposure | ✓ | Traefik on 80/443 only; SSH not internet-exposed; no other ports open to internet |
 | Container egress | ~ | Docker bypasses UFW at host level; platform-level and network-level external controls assumed in place — **validate per deployment** — see [gaps.md](gaps.md) G1 |
-| Traefik management port 8080 | ~ | BasicAuth with `openssl rand -hex 20` password (160-bit entropy, APR1-hashed) required; network-level block tracked as G2 — see [gaps.md](gaps.md) |
+| Traefik management port 8080 | ~ | BasicAuth with `openssl rand -hex 20` password (160-bit entropy, bcrypt-hashed) required; network-level block tracked as G2 — see [gaps.md](gaps.md) |
 
 ### Principle 12 — Secure Service Administration (✓)
 
