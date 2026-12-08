@@ -120,6 +120,12 @@ fi
 if [[ -f "${PROJECT_DIR}/secrets/dr-source-enabled" ]]; then
     _compose_files+=("${PROJECT_DIR}/docker-compose.dr-source.yml")
 fi
+# VelaAir F2394: GCP Cloud KMS seal overlay — enabled by secrets/vault-kms-enabled
+# (`velaair vault seal-migrate to-kms`). Without it an update recreates vault on the
+# Shamir config while its storage is KMS-sealed, and vault stays sealed.
+if [[ -f "${PROJECT_DIR}/secrets/vault-kms-enabled" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.vault-kms.yml")
+fi
 # VelaAir F490 bug fix (2026-07-13): dev + devhost-inner overlays. Without these
 # the devhost bootstrap's api container is created with only the base compose
 # and misses the ${API_DEV_SOURCE}:/run/artifact/api bind, so artifact-loader

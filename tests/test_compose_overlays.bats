@@ -40,6 +40,11 @@ _compose_file() {
     [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.dr-source.yml" ]
 }
 
+@test "overlays: vault-kms marker adds docker-compose.vault-kms.yml (VelaAir F2394)" {
+    touch "${PROJ}/secrets/vault-kms-enabled"
+    [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.vault-kms.yml" ]
+}
+
 @test "overlays: replica, wireguard and dr-source markers combine in order" {
     touch "${PROJ}/secrets/mariadb-replica-enabled" "${PROJ}/secrets/wireguard-enabled" "${PROJ}/secrets/dr-source-enabled"
     [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.replicas.yml:${PROJ}/docker-compose.wireguard.yml:${PROJ}/docker-compose.dr-source.yml" ]
