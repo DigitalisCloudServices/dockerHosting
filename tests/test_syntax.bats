@@ -45,10 +45,6 @@ _syntax_check() {
     _syntax_check "scripts/install-docker.sh"
 }
 
-@test "syntax: scripts/install-nginx.sh" {
-    _syntax_check "scripts/install-nginx.sh"
-}
-
 @test "syntax: scripts/install-packages.sh" {
     _syntax_check "scripts/install-packages.sh"
 }
@@ -149,10 +145,6 @@ _syntax_check() {
 
 @test "syntax: scripts/configure-firewall.sh" {
     _syntax_check "scripts/configure-firewall.sh"
-}
-
-@test "syntax: scripts/configure-nginx-site.sh" {
-    _syntax_check "scripts/configure-nginx-site.sh"
 }
 
 @test "syntax: scripts/configure-site.sh" {

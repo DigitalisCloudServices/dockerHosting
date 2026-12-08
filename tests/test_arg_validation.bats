@@ -97,18 +97,6 @@ DEPLOY_SITE="$REPO_ROOT/deploy-site.sh"
     [[ "$output" == *"Usage:"* ]]
 }
 
-# ── configure-nginx-site.sh ───────────────────────────────────────────────────
-
-@test "configure-nginx-site: exits 1 with no args" {
-    run bash "$SCRIPTS_DIR/configure-nginx-site.sh"
-    [ "$status" -eq 1 ]
-}
-
-@test "configure-nginx-site: prints Usage with no args" {
-    run bash "$SCRIPTS_DIR/configure-nginx-site.sh"
-    [[ "$output" == *"Usage:"* ]]
-}
-
 # ── deploy-site.sh parse_args ─────────────────────────────────────────────────
 # Source the script (source guard prevents main() from running) to test
 # parse_args() in isolation without requiring root access.

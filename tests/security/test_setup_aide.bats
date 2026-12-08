@@ -163,6 +163,23 @@ teardown() {
     refute_file_contains "$AIDE_CONF" "database=file:" || return 1
 }
 
+@test "setup-aide: checksums use SHA-512, not MD5" {
+    run bash "$SCRIPT"
+    [ "$status" -eq 0 ]
+    refute_file_contains "$AIDE_CONF" "md5"
+    assert_file_contains "$AIDE_CONF" "Binlib = p+i+n+u+g+s+b+m+c+sha512"
+}
+
+@test "setup-aide: a generated config still using MD5 is rewritten without --force, excludes kept" {
+    sed -e 's/+sha512$/+md5+sha256/' "$FIXTURE" > "$AIDE_CONF"
+    printf '\n%s\n!/mnt/1/docker\n' '# Extra exclusions (DH_AIDE_EXCLUDES)' >> "$AIDE_CONF"
+    DH_AIDE_EXCLUDES="/mnt/1/docker" run bash "$SCRIPT"
+    [ "$status" -eq 0 ] || return 1
+    [[ "$output" == *"MD5"*"re-initialising the database"* ]] || return 1
+    refute_file_contains "$AIDE_CONF" "md5" || return 1
+    assert_file_contains "$AIDE_CONF" "!/mnt/1/docker" || return 1
+}
+
 @test "setup-aide: re-run with the same list skips, a changed list rewrites" {
     DH_AIDE_EXCLUDES="/var/lib/docker/containers" run bash "$SCRIPT"
     [ "$status" -eq 0 ]

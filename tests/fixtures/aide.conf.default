@@ -13,13 +13,13 @@ report_url=stdout
 # Rule definitions
 # p: permissions, i: inode, n: number of links, u: user, g: group
 # s: size, b: block count, m: mtime, a: atime, c: ctime
-# S: check for growing size, md5: MD5 checksum, sha256: SHA256 checksum
+# S: check for growing size, sha512: SHA-512 checksum
 
 # Binaries that should not change
-Binlib = p+i+n+u+g+s+b+m+c+md5+sha256
+Binlib = p+i+n+u+g+s+b+m+c+sha512
 
 # Configuration files (may change)
-ConfFiles = p+i+n+u+g+s+b+m+c+md5+sha256
+ConfFiles = p+i+n+u+g+s+b+m+c+sha512
 
 # Log files (size can grow)
 Logs = p+u+g+i+n+S
