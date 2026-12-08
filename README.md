@@ -4,6 +4,8 @@ Server setup and deployment automation for Debian Trixie servers hosting Docker-
 
 **Boundary proxy:** [Traefik v3.6](https://traefik.io/traefik/) — self-signed SSL out of the box, hostname-based routing, zero-reload config via file provider.
 
+> **Upgrading an existing host:** TLS 1.3 + post-quantum key exchange, verified backend TLS and the RSA deprecation are applied by re-running `setup.sh`; the manual steps are in [docs/upgrading-pq-crypto.md](docs/upgrading-pq-crypto.md).
+
 > **Security posture:** See [docs/compliance.md](docs/compliance.md) for a full mapping of implemented controls against ISO 27001:2022, CIS Benchmarks (Linux + Docker), and NIST SP 800-53.
 
 ## Purpose
@@ -285,6 +287,7 @@ dockerHosting/
 │   ├── update-site.sh                # Generic artifact updater — runs on every timer cycle
 │   └── update-site-bluegreen.sh      # Opt-in blue/green mode for update-site.sh (sourced)
 ├── docs/
+│   ├── upgrading-pq-crypto.md        # Upgrade guide: TLS 1.3, PQ key exchange, RSA deprecation
 │   └── compliance.md                 # Security posture: ISO 27001 / CIS / NIST mapping
 ├── scripts/                          # Modular setup scripts
 │   ├── migrate-fstab-to-uuid.sh      # /etc/fstab kernel device names -> UUID= (first setup step)
