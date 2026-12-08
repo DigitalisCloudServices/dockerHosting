@@ -172,7 +172,7 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--gcs-bucket <url>` | GCS bucket URL (default: from site's `.env`) |
 | `--gcs-prefix <path>` | Optional subfolder prefix inside the bucket (for shared buckets) |
 | `--artifact-aes-key-file <path>` | AES-256 key file for artifact decryption |
-| `--artifact-signing-pub-key-file <path>` | RSA public key file for artifact verification |
+| `--artifact-signing-pub-key-file <path>` | Signing public key file (PEM) for artifact verification — one or more keys: ML-DSA-87, ECDSA P-384, legacy RSA |
 | `--deploy-dir <path>` | Deployment directory (default: `/opt/apps/<site-name>`) |
 | `--domain <hostname>` | Site hostname for Traefik routing |
 | `--kong-port <port>` | Internal HTTPS port (default: auto-detect from 8443) |
@@ -744,11 +744,32 @@ Each artifact declares its storage backend explicitly:
 
 Each artifact can opt out of signing and/or encryption:
 
-- `signed: true` — Artifact bundle includes RSA-SHA256 signature (requires public key)
+- `signed: true` — Artifact bundle is signed (requires the signing public key file; see *Signing keys* below)
 - `encrypted: true` — Artifact content is AES-256-GCM encrypted (requires AES key)
 - `signed: false, encrypted: false` — Plain tar.gz, no verification (useful for public CDN artifacts or `type: local`)
 
 Default: both `true` if not specified. These flags do not apply to `type: local` artifacts (which are not downloaded or verified).
+
+#### Signing keys (post-quantum migration)
+
+The signing public key file (`<deploy-dir>/secrets/artifact_signing_public_key.pem`) may hold several PEM public keys, one after another. `lib/decrypt.sh` checks **every** key in the file, and each must have a valid signature in the bundle:
+
+| Key | Bundle file | Signs | Status |
+|---|---|---|---|
+| ML-DSA-87 (FIPS 204, post-quantum) | `signature.ml-dsa-87.sig` | `manifest.json` (which carries `payload_sha384`) | Target |
+| ECDSA P-384 / SHA-384 | `signature.ecdsa-p384.sig` | `manifest.json` | Target (paired with ML-DSA) |
+| RSA / SHA-256 | `signature.sig` | `payload.enc` | Deprecated — warns |
+
+Requiring every configured key means that once a host has the ML-DSA key, an artifact without an ML-DSA signature is refused: nothing can downgrade it. ML-DSA needs OpenSSL 3.5 or later, which Debian 13 ships.
+
+Upgrading a running host in place:
+
+1. Ship a signer that adds the ECDSA and ML-DSA signatures while still writing the RSA one. Hosts that only have the RSA key keep working and print a deprecation warning.
+2. On each host, append the new public keys to the existing file, then deploy as usual:
+   `cat ecdsa-p384.pub ml-dsa-87.pub >> /opt/apps/<site>/secrets/artifact_signing_public_key.pem`
+3. Once every host has the new keys, remove the RSA key from the signer and from each host's file.
+
+Artifact format v1 (AES-256-CBC) still decrypts but warns; rebuild as v2 (AES-256-GCM).
 
 #### Extraction target directory
 
@@ -1081,7 +1102,7 @@ sudo ./deploy-site.sh \
 
 Common issues:
 - **Wrong file paths**: Ensure paths are absolute and files exist
-- **Empty key files**: Keys must contain valid base64 (AES) or PEM (RSA) formatted data
+- **Empty key files**: Keys must contain valid base64 (AES) or PEM (public key) formatted data
 - **Permission errors**: Key files should be readable by root (the script runs as root)
 - **Keys not provided**: If artifacts are encrypted/signed, both keys are required
 

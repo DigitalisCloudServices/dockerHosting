@@ -15,7 +15,8 @@
 #
 # Required env vars (full crypto only):
 #   ARTIFACT_AES_KEY              Base64-encoded AES-256 key
-#   ARTIFACT_SIGNING_PUBLIC_KEY   PEM RSA-4096 public key
+#   ARTIFACT_SIGNING_PUBLIC_KEY   One or more PEM public keys (ML-DSA-87, ECDSA P-384,
+#                                 legacy RSA); every key given must verify
 #
 # Exit codes:
 #   0  success
@@ -136,9 +137,11 @@ tar xzf "${BUNDLE_PATH}" -C "${EXTRACT_DIR}"
 
 MANIFEST="${EXTRACT_DIR}/manifest.json"
 PAYLOAD_ENC="${EXTRACT_DIR}/payload.enc"
-SIG_FILE="${EXTRACT_DIR}/signature.sig"
+SIG_RSA="${EXTRACT_DIR}/signature.sig"
+SIG_ECDSA="${EXTRACT_DIR}/signature.ecdsa-p384.sig"
+SIG_MLDSA="${EXTRACT_DIR}/signature.ml-dsa-87.sig"
 
-for f in "${MANIFEST}" "${PAYLOAD_ENC}" "${SIG_FILE}"; do
+for f in "${MANIFEST}" "${PAYLOAD_ENC}"; do
     [[ -f "$f" ]] || {
         echo "ERROR: bundle missing: $(basename "$f")" >&2
         exit 1
@@ -151,18 +154,128 @@ d = json.load(open('${MANIFEST}'))
 print(d.get('encryption', {}).get('format_version', 1) if d.get('encryption') else 1)
 ")"
 
-if [[ "${SKIP_SIGNATURE}" == "false" ]]; then
-    echo "  Verifying RSA-SHA256 signature..."
-    PUBLIC_KEY_FILE="${WORK_DIR}/signing_pub.key"
-    printf '%s' "${ARTIFACT_SIGNING_PUBLIC_KEY}" > "${PUBLIC_KEY_FILE}"
+# ── Signature verification ────────────────────────────────────────────────────
+#
+# ARTIFACT_SIGNING_PUBLIC_KEY may hold several concatenated PEM public keys.
+# Every key configured must have a valid signature in the bundle, so adding a
+# stronger key to a host can never be undone by an artifact that simply omits
+# that signature (no downgrade). Supported keys and the file each one checks:
+#
+#   ML-DSA-87 (FIPS 204)  signature.ml-dsa-87.sig    over manifest.json
+#   ECDSA P-384 / SHA-384 signature.ecdsa-p384.sig   over manifest.json
+#   RSA / SHA-256         signature.sig              over payload.enc (deprecated)
+#
+# The ML-DSA and ECDSA signatures cover manifest.json, which carries
+# payload_sha384 — the payload is then bound to the signature by that hash.
+# ML-DSA needs OpenSSL 3.5 or later (Debian 13 ships it).
 
-    openssl dgst -sha256 -verify "${PUBLIC_KEY_FILE}" \
-        -signature "${SIG_FILE}" "${PAYLOAD_ENC}" > /dev/null 2>&1 ||
-        {
-            echo "FATAL: RSA signature verification FAILED" >&2
-            exit 1
+# Splits the PEM public keys in $1 into $2/pubkey.N.pem; prints the count.
+_split_public_keys() {
+    printf '%s\n' "$1" | awk -v dir="$2" '
+        /-----BEGIN PUBLIC KEY-----/ { n++; f = dir "/pubkey." n ".pem" }
+        f { print > f }
+        /-----END PUBLIC KEY-----/ { close(f); f = "" }
+        END { print n + 0 }'
+}
+
+# Prints the signature scheme for the public key file $1:
+# ml-dsa-87 | ecdsa-p384 | rsa, or "unsupported: <description>".
+_key_kind() {
+    local text
+    text="$(openssl pkey -pubin -in "$1" -noout -text_pub 2> /dev/null)" || {
+        echo "unsupported: unreadable public key (ML-DSA needs OpenSSL 3.5 or later)"
+        return 0
+    }
+    if [[ "$(head -1 <<< "$text")" == "ML-DSA-87 Public-Key:"* ]]; then
+        echo "ml-dsa-87"
+    elif grep -q "ASN1 OID: secp384r1" <<< "$text"; then
+        echo "ecdsa-p384"
+    elif grep -q "^Modulus:" <<< "$text"; then
+        echo "rsa"
+    else
+        echo "unsupported: $(head -1 <<< "$text")"
+    fi
+}
+
+# Verifies one key's signature. Returns 1 on a missing or invalid signature.
+_verify_one() {
+    local kind="$1" key="$2" sig
+    case "$kind" in
+        ml-dsa-87)
+            sig="$SIG_MLDSA"
+            [[ -f "$sig" ]] || {
+                echo "FATAL: ML-DSA-87 key configured but bundle has no $(basename "$sig")" >&2
+                return 1
+            }
+            openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$MANIFEST" -sigfile "$sig" > /dev/null 2>&1
+            ;;
+        ecdsa-p384)
+            sig="$SIG_ECDSA"
+            [[ -f "$sig" ]] || {
+                echo "FATAL: ECDSA P-384 key configured but bundle has no $(basename "$sig")" >&2
+                return 1
+            }
+            openssl dgst -sha384 -verify "$key" -signature "$sig" "$MANIFEST" > /dev/null 2>&1
+            ;;
+        rsa)
+            sig="$SIG_RSA"
+            [[ -f "$sig" ]] || {
+                echo "FATAL: RSA key configured but bundle has no $(basename "$sig")" >&2
+                return 1
+            }
+            openssl dgst -sha256 -verify "$key" -signature "$sig" "$PAYLOAD_ENC" > /dev/null 2>&1
+            ;;
+    esac || {
+        echo "FATAL: ${kind} signature verification FAILED" >&2
+        return 1
+    }
+    echo "  ${kind} signature OK."
+}
+
+verify_signatures() {
+    local key_dir="${WORK_DIR}/pubkeys" count i key kind
+    local kinds=()
+    mkdir -p "$key_dir"
+    count="$(_split_public_keys "${ARTIFACT_SIGNING_PUBLIC_KEY}" "$key_dir")"
+    [[ "$count" -gt 0 ]] || {
+        echo "FATAL: ARTIFACT_SIGNING_PUBLIC_KEY holds no PEM public key" >&2
+        return 1
+    }
+
+    for ((i = 1; i <= count; i++)); do
+        key="${key_dir}/pubkey.${i}.pem"
+        kind="$(_key_kind "$key")"
+        if [[ "$kind" == unsupported:* ]]; then
+            echo "FATAL: signing public key ${i} is not supported (${kind#unsupported: })" >&2
+            return 1
+        fi
+        _verify_one "$kind" "$key" || return 1
+        kinds+=("$kind")
+    done
+
+    if [[ " ${kinds[*]} " == *" ml-dsa-87 "* || " ${kinds[*]} " == *" ecdsa-p384 "* ]]; then
+        local expected actual
+        expected="$(python3 -c "import json; print(json.load(open('${MANIFEST}')).get('payload_sha384', ''))")"
+        actual="$(openssl dgst -sha384 -r "${PAYLOAD_ENC}" | awk '{print $1}')"
+        [[ -n "$expected" ]] || {
+            echo "FATAL: signed manifest has no payload_sha384" >&2
+            return 1
         }
-    echo "  Signature OK."
+        [[ "$actual" == "$expected" ]] || {
+            echo "FATAL: payload_sha384 mismatch — expected ${expected}, got ${actual}" >&2
+            return 1
+        }
+        echo "  SHA-384 payload hash OK."
+    fi
+    if [[ " ${kinds[*]} " != *" ml-dsa-87 "* ]]; then
+        echo "  WARNING: no ML-DSA-87 (post-quantum) signing key configured — RSA/ECDSA-only verification is deprecated." >&2
+        echo "           Append the ML-DSA-87 and ECDSA P-384 public keys to the signing public key file." >&2
+    fi
+}
+
+if [[ "${SKIP_SIGNATURE}" == "false" ]]; then
+    echo "  Verifying signatures..."
+    verify_signatures || exit 1
 else
     echo "  Skipping signature verification (SKIP_SIGNATURE=true)"
 fi
@@ -188,6 +301,7 @@ DECRYPTED_TAR="${WORK_DIR}/payload.tar.gz"
 if [[ "${SKIP_ENCRYPTION}" == "false" ]]; then
     if [[ "${FORMAT_VERSION}" == "1" ]]; then
         echo "  Decrypting (v1: AES-256-CBC)..."
+        echo "  WARNING: artifact format v1 (AES-256-CBC) is deprecated — rebuild as v2 (AES-256-GCM)." >&2
         AES_KEY_FILE="${WORK_DIR}/aes.key"
         echo "${ARTIFACT_AES_KEY}" | base64 -d > "${AES_KEY_FILE}"
         chmod 600 "${AES_KEY_FILE}"
