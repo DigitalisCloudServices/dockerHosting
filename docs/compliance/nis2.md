@@ -132,7 +132,7 @@ Technical measures from this list are assessed below. Organisational measures (p
 | Area | Status | Detail |
 |---|---|---|
 | TLS in transit | ✓ | AEAD ciphers only, no TLS 1.0/1.1 at the Cloudflare edge; TLS 1.3 only with ML-KEM hybrid (post-quantum) key exchange at Traefik — `templates/traefik/tls.yml` |
-| SSH cryptography | ✓ | ChaCha20-Poly1305, AES-GCM ciphers only; ED25519 / RSA-4096 keys — `harden-ssh.sh` |
+| SSH cryptography | ✓ | ChaCha20-Poly1305, AES-GCM ciphers only; Ed25519 keys first (RSA deprecated, reported per user; `DH_SSH_ALLOW_RSA=no` removes it); post-quantum hybrid key exchange (ML-KEM / sntrup761) — `harden-ssh.sh` |
 | GRUB / boot cryptography | Optional | PBKDF2-SHA512 for GRUB password — `harden-bootloader.sh` |
 | Encryption at rest | ✓ (at correct layers) | Block device (VM hypervisor); application-layer encryption by applications |
 

@@ -139,6 +139,8 @@ UNATTENDED RUNS
                                                                the ssh step is skipped)
     DH_SSH_IGNORE_SOURCE_IP      never-ban your SSH source IP  no
     DH_SSH_IGNORE_PRIVATE_RANGES never-ban RFC1918 ranges      no
+    DH_SSH_ALLOW_RSA             accept RSA SSH keys (warned)  yes (set no once
+                                                               every key is Ed25519)
     DH_MFA                       SSH TOTP second factor        no
     DH_TRAEFIK_MIGRATE_NGINX     1|2|3 = migrate|skip|abort    REQUIRED only when
                                                                nginx is installed
@@ -174,7 +176,7 @@ log_error() { echo -e "${RED}[ERROR]${NC} [$(_ts)] $1"; }
 DH_CONFIG_REFUSED_KEYS=" DH_OBSERVABILITY_KEY DH_SMTP_PASSWORD DH_HOSTNAME "
 
 # Every yes|no answer key; checked once, up front.
-DH_YESNO_KEYS="DH_ALLOW_NON_DEBIAN DH_REPO_UPDATE DH_REPO_RECLONE DH_EMAIL DH_BOOTLOADER DH_USB DH_SSH_HARDEN DH_SSH_IGNORE_SOURCE_IP DH_SSH_IGNORE_PRIVATE_RANGES DH_MFA DH_USERNS_REMAP DH_TRAEFIK_SNI_STRICT"
+DH_YESNO_KEYS="DH_ALLOW_NON_DEBIAN DH_REPO_UPDATE DH_REPO_RECLONE DH_EMAIL DH_BOOTLOADER DH_USB DH_SSH_HARDEN DH_SSH_IGNORE_SOURCE_IP DH_SSH_IGNORE_PRIVATE_RANGES DH_SSH_ALLOW_RSA DH_MFA DH_USERNS_REMAP DH_TRAEFIK_SNI_STRICT"
 
 # Prints this host's tag for HOST_<tag>_DH_* keys: the short hostname
 # (DH_HOSTNAME overrides it), lowercased, non-alphanumerics turned into '_'.
