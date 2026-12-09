@@ -178,6 +178,7 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--deploy-dir <path>` | Deployment directory (default: `/opt/apps/<site-name>`) |
 | `--domain <hostname>` | Site hostname for Traefik routing |
 | `--kong-port <port>` | Internal HTTPS port (default: auto-detect from 8443) |
+| `--gateway-live-port <port>` | Port Traefik sends traffic to: the Kong port or the APISIX port. Default: `GATEWAY_LIVE_PORT` in the site's `.env`, else the Kong port. `scripts/update-traefik-port.sh <site>` applies it to Traefik; remove the line to go back to Kong |
 | `--setup-timer <yes\|no>` | Install systemd updater timer (default: yes) |
 | `--non-interactive` | Skip all prompts |
 

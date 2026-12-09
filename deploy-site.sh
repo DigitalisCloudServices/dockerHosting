@@ -20,6 +20,8 @@
 #   --deploy-dir <path>      Deployment directory (default: /opt/apps/<site-name>)
 #   --domain <hostname>      Site hostname for Traefik routing
 #   --kong-port <port>       Kong internal HTTPS port (default: auto-detect from 8443)
+#   --gateway-live-port <port>  Port Traefik sends traffic to: the Kong port or the APISIX
+#                            port (default: the site's GATEWAY_LIVE_PORT in .env, else the Kong port)
 #   --create-user <yes|no>   Create dedicated system user (default: yes)
 #   --setup-logrotate <yes|no> Set up log rotation (default: yes)
 #   --setup-timer <yes|no>   Install systemd updater timer (default: yes for production, no for development)
@@ -119,6 +121,25 @@ _env_set() {
     else
         echo "${key}=${value}" >> "$file"
     fi
+}
+
+# Live gateway port (F2397). Kong and APISIX run side by side and Traefik points at one of them.
+# The site's .env carries that choice in GATEWAY_LIVE_PORT (--gateway-live-port sets it); without
+# it Traefik follows the Kong port, so nothing changes until the cutover. A redeploy must keep the
+# choice, or the Traefik drift guard in step 7 would send traffic back to Kong.
+# Sets GATEWAY_LIVE_PORT (empty unless chosen) and TRAEFIK_PORT, which step 7 and the
+# replay command use. Needs KONG_PORT.
+resolve_traefik_port() {
+    local env_file="$1"
+    if [[ -z "$GATEWAY_LIVE_PORT" && -f "$env_file" ]]; then
+        GATEWAY_LIVE_PORT=$(_env_get "GATEWAY_LIVE_PORT" "$env_file")
+    fi
+    if [[ -n "$GATEWAY_LIVE_PORT" ]] &&
+        { ! [[ "$GATEWAY_LIVE_PORT" =~ ^[0-9]+$ ]] || [[ "$GATEWAY_LIVE_PORT" -lt 1 || "$GATEWAY_LIVE_PORT" -gt 65535 ]]; }; then
+        log_error "Invalid gateway live port: $GATEWAY_LIVE_PORT (must be 1–65535)"
+        return 1
+    fi
+    TRAEFIK_PORT="${GATEWAY_LIVE_PORT:-$KONG_PORT}"
 }
 
 # Validate a .env key: letters/digits/underscore, leading non-digit.
@@ -434,6 +455,7 @@ parse_args() {
     DEPLOY_DIR=""
     DOMAIN=""
     KONG_PORT=""
+    GATEWAY_LIVE_PORT=""
     GCS_BUCKET="gs://example-artifacts"
     GCS_PREFIX=""
     GCS_KEY_FILE=""
@@ -475,6 +497,10 @@ parse_args() {
                 ;;
             --kong-port)
                 KONG_PORT="$2"
+                shift 2
+                ;;
+            --gateway-live-port)
+                GATEWAY_LIVE_PORT="$2"
                 shift 2
                 ;;
             --gcs-bucket)
@@ -739,6 +765,8 @@ main() {
         fi
     fi
 
+    resolve_traefik_port "$existing_env_file" || exit 1
+
     # ── Deployment summary ────────────────────────────────────────────────────
     echo ""
     log_info "════════════════════════════════════════════"
@@ -749,6 +777,7 @@ main() {
     printf "  %-20s %s\n" "Deploy dir:" "$DEPLOY_DIR"
     printf "  %-20s %s\n" "System user:" "$SITE_USER (nologin)"
     printf "  %-20s %s\n" "Kong port:" "$KONG_PORT"
+    printf "  %-20s %s\n" "Traefik port:" "$TRAEFIK_PORT"
     printf "  %-20s %s\n" "Domain:" "${DOMAIN:-(not set)}"
     if [[ "$DEPLOY_MODE" == "production" ]]; then
         printf "  %-20s %s\n" "GCS bucket:" "$GCS_BUCKET"
@@ -782,6 +811,7 @@ main() {
     printf "    --deploy-dir '%s' \\\\\n" "$DEPLOY_DIR"
     if [[ -n "$DOMAIN" ]]; then printf "    --domain '%s' \\\\\n" "$DOMAIN"; fi
     printf "    --kong-port '%s' \\\\\n" "$KONG_PORT"
+    if [[ -n "$GATEWAY_LIVE_PORT" ]]; then printf "    --gateway-live-port '%s' \\\\\n" "$GATEWAY_LIVE_PORT"; fi
     if [[ "$DEPLOY_MODE" == "production" ]]; then
         printf "    --gcs-bucket '%s' \\\\\n" "$GCS_BUCKET"
         if [[ -n "$GCS_PREFIX" ]]; then printf "    --gcs-prefix '%s' \\\\\n" "$GCS_PREFIX"; fi
@@ -1060,6 +1090,7 @@ main() {
 
     _env_set "COMPOSE_PROJECT_NAME" "$SITE_NAME" "$env_file"
     _env_set "KONG_HTTPS_PORT" "$KONG_PORT" "$env_file"
+    if [[ -n "$GATEWAY_LIVE_PORT" ]]; then _env_set "GATEWAY_LIVE_PORT" "$GATEWAY_LIVE_PORT" "$env_file"; fi
     _env_set "DEPLOY_MODE" "$DEPLOY_MODE" "$env_file"
     if [[ -n "$DOMAIN" ]]; then _env_set "SITE_HOSTNAME" "$DOMAIN" "$env_file"; fi
     if [[ "$DEPLOY_MODE" == "production" ]]; then _env_set "AR_REGISTRY" "$AR_REGISTRY" "$env_file"; fi
@@ -1145,24 +1176,24 @@ print(' '.join(bad))
     local existing_traefik_config="$traefik_dynamic_dir/${SITE_NAME}.yml"
 
     # Drift guard: if a site config already exists but its upstream port
-    # does not match KONG_PORT (e.g. .env was overridden, or the site was
-    # redeployed with --kong-port), surgically patch the port line before
+    # does not match TRAEFIK_PORT (GATEWAY_LIVE_PORT, else the Kong port; e.g. .env was
+    # overridden, or the site was redeployed with --kong-port), surgically patch the port line before
     # offering the full rewrite prompt. Preserves hand customisations
     # (multi-host router rules, extra middlewares, TLS blocks).
     if [[ -n "$DOMAIN" && -f "$existing_traefik_config" && -x "$traefik_port_script" ]]; then
         local existing_traefik_port
         existing_traefik_port=$(grep -oE '127\.0\.0\.1:[0-9]+' "$existing_traefik_config" 2> /dev/null |
             head -1 | cut -d: -f2)
-        if [[ -n "$existing_traefik_port" && "$existing_traefik_port" != "$KONG_PORT" ]]; then
-            log_warn "Traefik config port (${existing_traefik_port}) differs from KONG_HTTPS_PORT (${KONG_PORT})"
+        if [[ -n "$existing_traefik_port" && "$existing_traefik_port" != "$TRAEFIK_PORT" ]]; then
+            log_warn "Traefik config port (${existing_traefik_port}) differs from the live gateway port (${TRAEFIK_PORT})"
             log_info "Reconciling in place — customisations preserved"
             TRAEFIK_DYNAMIC_DIR="$traefik_dynamic_dir" \
-                bash "$traefik_port_script" "$SITE_NAME" "$KONG_PORT" || true
+                bash "$traefik_port_script" "$SITE_NAME" "$TRAEFIK_PORT" || true
         fi
     fi
 
     if [[ -n "$DOMAIN" ]]; then
-        local traefik_cmd="sudo ${traefik_script} ${DOMAIN} ${KONG_PORT} ${SITE_NAME}"
+        local traefik_cmd="sudo ${traefik_script} ${DOMAIN} ${TRAEFIK_PORT} ${SITE_NAME}"
         log_info "Suggested Traefik command:"
         echo ""
         echo "    $traefik_cmd"
@@ -1171,16 +1202,16 @@ print(' '.join(bad))
             read -rp "  [Y] Run now  [e] Edit  [n] Skip  [Y/e/n]: " input
             case "${input,,}" in
                 "" | y)
-                    [[ -f "$traefik_script" ]] && bash "$traefik_script" "$DOMAIN" "$KONG_PORT" "$SITE_NAME" ||
+                    [[ -f "$traefik_script" ]] && bash "$traefik_script" "$DOMAIN" "$TRAEFIK_PORT" "$SITE_NAME" ||
                         log_warn "add-traefik-site.sh not found"
                     ;;
                 e)
                     read -rp "  Domain [${DOMAIN}]: " ed
                     DOMAIN="${ed:-$DOMAIN}"
-                    read -rp "  Port   [${KONG_PORT}]: " ep
-                    KONG_PORT="${ep:-$KONG_PORT}"
+                    read -rp "  Port   [${TRAEFIK_PORT}]: " ep
+                    TRAEFIK_PORT="${ep:-$TRAEFIK_PORT}"
                     if [[ -f "$traefik_script" ]]; then
-                        bash "$traefik_script" "$DOMAIN" "$KONG_PORT" "$SITE_NAME"
+                        bash "$traefik_script" "$DOMAIN" "$TRAEFIK_PORT" "$SITE_NAME"
                     else log_warn "add-traefik-site.sh not found"; fi
                     ;;
                 n) log_note "Skipping Traefik — run manually: $traefik_cmd" ;;
