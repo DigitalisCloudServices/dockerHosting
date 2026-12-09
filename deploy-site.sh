@@ -20,6 +20,8 @@
 #   --deploy-dir <path>      Deployment directory (default: /opt/apps/<site-name>)
 #   --domain <hostname>      Site hostname for Traefik routing
 #   --kong-port <port>       Kong internal HTTPS port (default: auto-detect from 8443)
+#   --apisix-port <port>     APISIX internal HTTPS port (default: the site's APISIX_HTTPS_PORT in .env,
+#                            else the first free port from 8444 that no site's Kong or APISIX uses)
 #   --gateway-live-port <port>  Port Traefik sends traffic to: the Kong port or the APISIX
 #                            port (default: the site's GATEWAY_LIVE_PORT in .env, else the Kong port)
 #   --create-user <yes|no>   Create dedicated system user (default: yes)
@@ -81,26 +83,32 @@ display_banner() {
 
 # ── Port helpers ──────────────────────────────────────────────────────────────
 
+# First free loopback gateway port at or above <start>. A port is taken when any site's .env
+# holds it as KONG_HTTPS_PORT or APISIX_HTTPS_PORT (F2397: Kong and APISIX each need a port per
+# site), when it is in <reserved> (space-separated, e.g. the Kong port of the site being
+# deployed), or when something listens on it. <exclude_env_file> is the caller's own .env: its
+# own ports do not count against it, so a redeploy keeps them.
 find_next_kong_port() {
     local port="${1:-8443}"
     local exclude_env_file="${2:-}"
+    local reserved="${3:-}"
     local apps_dir="${APPS_DIR:-/opt/apps}"
     local used=""
     if [[ -d "$apps_dir" ]]; then
-        used=$(grep -rh "^KONG_HTTPS_PORT=" "$apps_dir/" 2> /dev/null |
+        used=$(grep -rhE "^(KONG|APISIX)_HTTPS_PORT=" "$apps_dir/" 2> /dev/null |
             cut -d= -f2 | tr -d '"' | sort -n || true)
         # Exclude the caller's own .env so a redeploy of the same site does
         # not treat its previously-assigned port as "in use by someone else".
         if [[ -n "$exclude_env_file" && -f "$exclude_env_file" ]]; then
             local own_port
-            own_port=$(grep -E "^KONG_HTTPS_PORT=" "$exclude_env_file" 2> /dev/null |
-                tail -1 | cut -d= -f2 | tr -d '"')
-            if [[ -n "$own_port" ]]; then
-                used=$(echo "$used" | grep -vx "$own_port" || true)
-            fi
+            while IFS= read -r own_port; do
+                [[ -n "$own_port" ]] && used=$(echo "$used" | grep -vx "$own_port" || true)
+            done < <(grep -E "^(KONG|APISIX)_HTTPS_PORT=" "$exclude_env_file" 2> /dev/null |
+                cut -d= -f2 | tr -d '"')
         fi
     fi
-    while echo "$used" | grep -qx "$port" ||
+    used="$used $reserved"
+    while echo "$used" | tr ' ' '\n' | grep -qx "$port" ||
         ss -tlnp 2> /dev/null | awk '{print $4}' | grep -q ":${port}$"; do
         port=$((port + 1))
     done
@@ -140,6 +148,24 @@ resolve_traefik_port() {
         return 1
     fi
     TRAEFIK_PORT="${GATEWAY_LIVE_PORT:-$KONG_PORT}"
+}
+
+# The site's own APISIX loopback port (F2397), set in APISIX_PORT: --apisix-port, else the one
+# already in the site's .env (a redeploy keeps it), else the first free port from 8444, never one
+# that is another site's Kong or APISIX port or this site's Kong port. A host with one site gets
+# 8444, which is what the compose overlay defaults to. Needs KONG_PORT.
+resolve_apisix_port() {
+    local env_file="$1"
+    if [[ -z "$APISIX_PORT" && -f "$env_file" ]]; then
+        APISIX_PORT=$(_env_get "APISIX_HTTPS_PORT" "$env_file")
+    fi
+    if [[ -z "$APISIX_PORT" ]]; then
+        APISIX_PORT=$(find_next_kong_port 8444 "$env_file" "$KONG_PORT")
+    fi
+    if ! [[ "$APISIX_PORT" =~ ^[0-9]+$ ]] || [[ "$APISIX_PORT" -lt 1 || "$APISIX_PORT" -gt 65535 ]]; then
+        log_error "Invalid APISIX port: $APISIX_PORT (must be 1–65535)"
+        return 1
+    fi
 }
 
 # Validate a .env key: letters/digits/underscore, leading non-digit.
@@ -455,6 +481,7 @@ parse_args() {
     DEPLOY_DIR=""
     DOMAIN=""
     KONG_PORT=""
+    APISIX_PORT=""
     GATEWAY_LIVE_PORT=""
     GCS_BUCKET="gs://example-artifacts"
     GCS_PREFIX=""
@@ -497,6 +524,10 @@ parse_args() {
                 ;;
             --kong-port)
                 KONG_PORT="$2"
+                shift 2
+                ;;
+            --apisix-port)
+                APISIX_PORT="$2"
                 shift 2
                 ;;
             --gateway-live-port)
@@ -766,6 +797,7 @@ main() {
     fi
 
     resolve_traefik_port "$existing_env_file" || exit 1
+    resolve_apisix_port "$existing_env_file" || exit 1
 
     # ── Deployment summary ────────────────────────────────────────────────────
     echo ""
@@ -777,6 +809,7 @@ main() {
     printf "  %-20s %s\n" "Deploy dir:" "$DEPLOY_DIR"
     printf "  %-20s %s\n" "System user:" "$SITE_USER (nologin)"
     printf "  %-20s %s\n" "Kong port:" "$KONG_PORT"
+    printf "  %-20s %s\n" "APISIX port:" "$APISIX_PORT"
     printf "  %-20s %s\n" "Traefik port:" "$TRAEFIK_PORT"
     printf "  %-20s %s\n" "Domain:" "${DOMAIN:-(not set)}"
     if [[ "$DEPLOY_MODE" == "production" ]]; then
@@ -811,6 +844,7 @@ main() {
     printf "    --deploy-dir '%s' \\\\\n" "$DEPLOY_DIR"
     if [[ -n "$DOMAIN" ]]; then printf "    --domain '%s' \\\\\n" "$DOMAIN"; fi
     printf "    --kong-port '%s' \\\\\n" "$KONG_PORT"
+    printf "    --apisix-port '%s' \\\\\n" "$APISIX_PORT"
     if [[ -n "$GATEWAY_LIVE_PORT" ]]; then printf "    --gateway-live-port '%s' \\\\\n" "$GATEWAY_LIVE_PORT"; fi
     if [[ "$DEPLOY_MODE" == "production" ]]; then
         printf "    --gcs-bucket '%s' \\\\\n" "$GCS_BUCKET"
@@ -1090,6 +1124,7 @@ main() {
 
     _env_set "COMPOSE_PROJECT_NAME" "$SITE_NAME" "$env_file"
     _env_set "KONG_HTTPS_PORT" "$KONG_PORT" "$env_file"
+    _env_set "APISIX_HTTPS_PORT" "$APISIX_PORT" "$env_file"
     if [[ -n "$GATEWAY_LIVE_PORT" ]]; then _env_set "GATEWAY_LIVE_PORT" "$GATEWAY_LIVE_PORT" "$env_file"; fi
     _env_set "DEPLOY_MODE" "$DEPLOY_MODE" "$env_file"
     if [[ -n "$DOMAIN" ]]; then _env_set "SITE_HOSTNAME" "$DOMAIN" "$env_file"; fi

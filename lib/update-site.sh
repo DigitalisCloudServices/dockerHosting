@@ -40,6 +40,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/gcs.sh"
 # shellcheck source=update-site-bluegreen.sh
 source "${SCRIPT_DIR}/update-site-bluegreen.sh"
+# shellcheck source=update-site-gateway.sh
+source "${SCRIPT_DIR}/update-site-gateway.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
@@ -405,6 +407,7 @@ if [[ "${_any_stale}" == "false" && "${ALWAYS_RUN_HOOKS}" == "true" && "${_force
     _log "All artifacts up to date — running hooks only (--always-run-hooks)."
     _run_hooks "pre-start"
     _run_hooks "post-start"
+    _sync_traefik_gateway_port
     exit 0
 fi
 
@@ -920,6 +923,10 @@ _sync_traefik_backend_ca() {
         _warn "Traefik backend CA for ${site} not applied — see the messages above"
 }
 _sync_traefik_backend_ca
+
+# Point Traefik at the gateway the post-start hook chose (GATEWAY_LIVE_PORT, else Kong) and check
+# it through Traefik; put Kong back if the check fails. Never fails the update.
+_sync_traefik_gateway_port
 
 _log "Update complete in $(($(date +%s) - _START_TS))s."
 docker compose --project-directory "${PROJECT_DIR}" --env-file "${DOTENV}" ps
