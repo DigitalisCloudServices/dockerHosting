@@ -132,6 +132,12 @@ fi
 if [[ -f "${PROJECT_DIR}/secrets/vault-openbao" ]]; then
     _compose_files+=("${PROJECT_DIR}/docker-compose.openbao.yml")
 fi
+# VelaAir F2397: APISIX gateway beside Kong — enabled by secrets/apisix-enabled. Without it an
+# update recreates the stack without the apisix service and the gateway Traefik points at after
+# the cutover disappears.
+if [[ -f "${PROJECT_DIR}/secrets/apisix-enabled" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.apisix.yml")
+fi
 # VelaAir F490 bug fix (2026-07-13): dev + devhost-inner overlays. Without these
 # the devhost bootstrap's api container is created with only the base compose
 # and misses the ${API_DEV_SOURCE}:/run/artifact/api bind, so artifact-loader

@@ -59,3 +59,14 @@ _compose_file() {
     touch "${PROJ}/secrets/mariadb-replica-enabled" "${PROJ}/secrets/wireguard-enabled" "${PROJ}/secrets/dr-source-enabled"
     [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.replicas.yml:${PROJ}/docker-compose.wireguard.yml:${PROJ}/docker-compose.dr-source.yml" ]
 }
+
+@test "overlays: apisix marker adds docker-compose.apisix.yml (VelaAir F2397)" {
+    touch "${PROJ}/secrets/apisix-enabled"
+    [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.apisix.yml" ]
+}
+
+@test "overlays: apisix comes after dr-source and before the devhost overlays" {
+    touch "${PROJ}/secrets/dr-source-enabled" "${PROJ}/secrets/apisix-enabled" "${PROJ}/secrets/devhost-enabled"
+    touch "${PROJ}/docker-compose.dev.yml" "${PROJ}/docker-compose.devhost-inner.yml"
+    [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.dr-source.yml:${PROJ}/docker-compose.apisix.yml:${PROJ}/docker-compose.dev.yml:${PROJ}/docker-compose.devhost-inner.yml" ]
+}
