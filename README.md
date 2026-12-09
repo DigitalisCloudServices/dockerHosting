@@ -910,7 +910,11 @@ writes `GATEWAY_LIVE_PORT=<APISIX port>` to the `.env` once its parity run passe
 post-start hooks, `_sync_traefik_gateway_port` (`lib/update-site-gateway.sh`) points the site's Traefik
 file at `${GATEWAY_LIVE_PORT:-KONG_HTTPS_PORT}` with `scripts/update-traefik-port.sh`, waits for the hot
 reload and checks `/health` and `/api/v1/health` **through Traefik** (the site's `Host()` rule, SNI included;
-retried for at most 20 s). **Rollback, automatic:** if either check fails it puts Kong's port back, removes
+retried for at most 20 s). `/health` must answer 200; `/api/v1/health` must answer 200, or 200 or 401 on a
+host with the F177 basic-auth gate on (`KONG_BASIC_AUTH_ENABLED` is anything but `false`, as on UAT); any
+other status (5xx, 404, no answer) fails. A fresh `deploy-site.sh` runs the same step
+(`scripts/sync-traefik-gateway-port.sh`) after it writes the Traefik file, so a host the post-start hook
+already switched does not stay on Kong until its next update. **Rollback, automatic:** if either check fails it puts Kong's port back, removes
 `GATEWAY_LIVE_PORT` from the `.env`, writes `secrets/gateway/switch-failed` (`time=` and `reason=` lines) and
 logs a `WARN`; the update itself still succeeds and Kong keeps serving. A move onto Kong's port is never
 checked, so a revert cannot loop. **Rollback, by hand:** remove the `GATEWAY_LIVE_PORT` line and run

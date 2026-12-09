@@ -8,17 +8,21 @@
 # The site's .env says which: GATEWAY_LIVE_PORT (written by the site's gateway hook once the
 # APISIX parity run passed), else KONG_HTTPS_PORT.  After the post-start hooks,
 # _sync_traefik_gateway_port points Traefik at that port.  When the target is APISIX it then
-# checks /health and /api/v1/health THROUGH Traefik and, if either fails, puts Kong's port back,
+# checks /health and /api/v1/health THROUGH Traefik (200; 401 allowed on /api/v1/health when the
+# F177 basic-auth gate is on) and, if either fails, puts Kong's port back,
 # so a bad switch never costs the site its gateway.
 #
 # Files and variables (the contract with the site's hook):
 #   .env  GATEWAY_LIVE_PORT        read; removed on a failed switch
 #   .env  KONG_HTTPS_PORT          read; the port restored on failure
+#   .env  KONG_BASIC_AUTH_ENABLED  read; the F177 gate is off only when it is exactly "false"
 #   secrets/gateway/switch-failed  written on failure; two lines: "time=<UTC ISO-8601>" and
 #                                  "reason=<text>".  The hook finds it, holds the site on Kong and
 #                                  never retries by itself.
 # Tunables (environment): TRAEFIK_DYNAMIC_DIR, TRAEFIK_HTTPS_PORT (443), GATEWAY_CHECK_TIMEOUT
 # (seconds, at most 20), GATEWAY_CHECK_INTERVAL (seconds between rounds, 2).
+#
+# Also run by scripts/sync-traefik-gateway-port.sh, which deploy-site.sh calls on a fresh deploy.
 #
 # Uses from update-site.sh: _log _warn _dotenv_get, PROJECT_DIR DOTENV SCRIPT_DIR.
 
@@ -30,15 +34,29 @@ _gateway_probe() {
         --resolve "${host}:${port}:127.0.0.1" "https://${host}:${port}${path}" 2> /dev/null || echo 000
 }
 
-# Succeed once /health and /api/v1/health both answer 200 through Traefik for <host>.  Retries
-# every GATEWAY_CHECK_INTERVAL seconds for at most GATEWAY_CHECK_TIMEOUT (capped at 20) so the
-# whole step stays under 30 s even when each probe waits out its own 3 s limit.
+# Succeed when <status> is acceptable for <path> through Traefik.  /health is outside the F177
+# basic-auth gate on APISIX, so it must answer 200 gate on or off.  /api/v1/health answers 200
+# with the gate off and 200 or 401 with it on (a gated host answers 401 on both gateways).
+# Anything else (5xx, 000, 404) is a gateway that is not serving.  <gate> is "on" or "off".
+_gateway_status_ok() {
+    local path="$1" status="$2" gate="$3"
+    [[ "${status}" == 200 ]] && return 0
+    [[ "${path}" == /api/v1/health && "${gate}" == on && "${status}" == 401 ]]
+}
+
+# Succeed once /health and /api/v1/health both answer acceptably (_gateway_status_ok) through
+# Traefik for <host>.  The gate is off only when KONG_BASIC_AUTH_ENABLED is exactly "false" in
+# the .env (the compose file gives APISIX the same value).  Retries every GATEWAY_CHECK_INTERVAL
+# seconds for at most GATEWAY_CHECK_TIMEOUT (capped at 20) so the whole step stays under 30 s even
+# when each probe waits out its own 3 s limit.
 _gateway_wait_healthy() {
-    local host="$1" timeout="${GATEWAY_CHECK_TIMEOUT:-20}" end
+    local host="$1" timeout="${GATEWAY_CHECK_TIMEOUT:-20}" gate=on end
+    [[ "$(_dotenv_get KONG_BASIC_AUTH_ENABLED || true)" != false ]] || gate=off
     [[ "${timeout}" -le 20 ]] || timeout=20
     end=$((SECONDS + timeout))
     while :; do
-        if [[ "$(_gateway_probe "$host" /health)" == 200 && "$(_gateway_probe "$host" /api/v1/health)" == 200 ]]; then
+        if _gateway_status_ok /health "$(_gateway_probe "$host" /health)" "${gate}" &&
+            _gateway_status_ok /api/v1/health "$(_gateway_probe "$host" /api/v1/health)" "${gate}"; then
             return 0
         fi
         [[ "${SECONDS}" -lt "${end}" ]] || return 1

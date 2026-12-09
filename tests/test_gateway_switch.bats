@@ -21,11 +21,13 @@ setup() {
     : > "$CURL_LOG"
     printf 'COMPOSE_PROJECT_NAME=shop\nKONG_HTTPS_PORT=8443\nAPISIX_HTTPS_PORT=8444\n' > "$PROJECT_DIR/.env"
     _traefik_on 8443
-    export HEALTHY_PORT=8444 BAD_PATH="" FLAKY_FIRST=0
+    export HEALTHY_PORT=8444 BAD_PATH="" FLAKY_FIRST=0 STATUS_API="" STATUS_HEALTH=""
     create_mock_with_body curl '
 echo "$*" >> "$CURL_LOG"
 port=$(grep -oE "127\.0\.0\.1:[0-9]+" "$TRAEFIK_FILE" | head -1 | cut -d: -f2)
 if [[ -n "$FLAKY_FIRST" && "$FLAKY_FIRST" -gt 0 && $(wc -l < "$CURL_LOG") -le "$FLAKY_FIRST" ]]; then printf 502; exit 0; fi
+case "$*" in *"/api/v1/health") [[ -n "$STATUS_API" ]] && { printf "%s" "$STATUS_API"; exit 0; } ;; esac
+case "$*" in *"/api/v1/health") ;; *"/health") [[ -n "$STATUS_HEALTH" ]] && { printf "%s" "$STATUS_HEALTH"; exit 0; } ;; esac
 case "$*" in *"$BAD_PATH") [[ -n "$BAD_PATH" ]] && { printf 503; exit 0; } ;; esac
 [[ "$port" == "$HEALTHY_PORT" ]] && printf 200 || printf 502'
 }
@@ -226,4 +228,136 @@ _install_cutover_hook() {
     [ "$(_traefik_port)" = "8443" ]
     [ -f "$PROJECT_DIR/secrets/gateway/switch-failed" ]
     [[ "$output" == *"Update complete"* ]]
+}
+
+# ── the F177 gate: a gated host answers 401 on /api/v1/health through either gateway ──────────────
+
+# _status_ok <path> <status> <gate> — runs the pure decision
+_status_ok() {
+    run bash -c 'source "'"$GATEWAY_LIB"'"; _gateway_status_ok "$1" "$2" "$3"' _ "$1" "$2" "$3"
+}
+
+# MC/DC over (status is 200, path is /api/v1/health, gate is on, status is 401): each pair below
+# differs in one condition and flips the outcome.
+@test "gateway status: 200 is fine on both paths, gate on or off" {
+    local path gate
+    for path in /health /api/v1/health; do
+        for gate in on off; do
+            _status_ok "$path" 200 "$gate"
+            [ "$status" -eq 0 ]
+        done
+    done
+}
+
+@test "gateway status: 401 on /api/v1/health passes with the gate on" {
+    _status_ok /api/v1/health 401 on
+    [ "$status" -eq 0 ]
+}
+
+@test "gateway status: 401 on /api/v1/health fails with the gate off (gate decides)" {
+    _status_ok /api/v1/health 401 off
+    [ "$status" -ne 0 ]
+}
+
+@test "gateway status: 401 on /health fails even with the gate on (path decides)" {
+    _status_ok /health 401 on
+    [ "$status" -ne 0 ]
+}
+
+@test "gateway status: 5xx, 404 and 000 fail everywhere (status decides)" {
+    local code
+    for code in 000 404 500 502 503; do
+        _status_ok /api/v1/health "$code" on
+        [ "$status" -ne 0 ]
+        _status_ok /health "$code" off
+        [ "$status" -ne 0 ]
+    done
+}
+
+@test "gateway switch: gated host (KONG_BASIC_AUTH_ENABLED unset) keeps the switch on 200 and 401" {
+    echo "GATEWAY_LIVE_PORT=8444" >> "$PROJECT_DIR/.env"
+    STATUS_API=401 GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$status" -eq 0 ]
+    [ "$(_traefik_port)" = "8444" ]
+    [ ! -e "$PROJECT_DIR/secrets/gateway/switch-failed" ]
+}
+
+@test "gateway switch: KONG_BASIC_AUTH_ENABLED=true is gated too" {
+    printf 'GATEWAY_LIVE_PORT=8444\nKONG_BASIC_AUTH_ENABLED=true\n' >> "$PROJECT_DIR/.env"
+    STATUS_API=401 GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$(_traefik_port)" = "8444" ]
+}
+
+@test "gateway switch: ungated host (false) reverts on a 401 from /api/v1/health" {
+    printf 'GATEWAY_LIVE_PORT=8444\nKONG_BASIC_AUTH_ENABLED=false\n' >> "$PROJECT_DIR/.env"
+    STATUS_API=401 GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$status" -eq 0 ]
+    [ "$(_traefik_port)" = "8443" ]
+    [ -f "$PROJECT_DIR/secrets/gateway/switch-failed" ]
+}
+
+@test "gateway switch: ungated host keeps the switch on 200" {
+    printf 'GATEWAY_LIVE_PORT=8444\nKONG_BASIC_AUTH_ENABLED=false\n' >> "$PROJECT_DIR/.env"
+    GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$(_traefik_port)" = "8444" ]
+}
+
+@test "gateway switch: only the exact text false turns the gate off (FALSE is still gated)" {
+    printf 'GATEWAY_LIVE_PORT=8444\nKONG_BASIC_AUTH_ENABLED=FALSE\n' >> "$PROJECT_DIR/.env"
+    STATUS_API=401 GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$(_traefik_port)" = "8444" ]
+}
+
+@test "gateway switch: a 401 on /health reverts, gate on or off" {
+    local gate
+    for gate in true false; do
+        printf 'GATEWAY_LIVE_PORT=8444\nKONG_BASIC_AUTH_ENABLED=%s\n' "$gate" > "$BATS_TEST_TMPDIR/add"
+        grep -v '^KONG_BASIC\|^GATEWAY_LIVE' "$PROJECT_DIR/.env" > "$BATS_TEST_TMPDIR/base"
+        cat "$BATS_TEST_TMPDIR/base" "$BATS_TEST_TMPDIR/add" > "$PROJECT_DIR/.env"
+        _traefik_on 8443
+        rm -f "$PROJECT_DIR/secrets/gateway/switch-failed"
+        STATUS_HEALTH=401 GATEWAY_CHECK_TIMEOUT=0 _sync
+        [ "$(_traefik_port)" = "8443" ]
+        [ -f "$PROJECT_DIR/secrets/gateway/switch-failed" ]
+    done
+}
+
+@test "gateway switch: a 404 or 5xx from /api/v1/health reverts even on a gated host" {
+    echo "GATEWAY_LIVE_PORT=8444" >> "$PROJECT_DIR/.env"
+    STATUS_API=404 GATEWAY_CHECK_TIMEOUT=0 _sync
+    [ "$(_traefik_port)" = "8443" ]
+}
+
+# ── fresh deploy: deploy-site.sh runs the step after it writes the Traefik file ──────────────────
+
+@test "sync-traefik-gateway-port.sh: moves a freshly written Traefik file to the live port" {
+    echo "GATEWAY_LIVE_PORT=8444" >> "$PROJECT_DIR/.env"
+    GATEWAY_CHECK_INTERVAL=0 run bash "$SCRIPTS_DIR/sync-traefik-gateway-port.sh" "$PROJECT_DIR"
+    [ "$status" -eq 0 ]
+    [ "$(_traefik_port)" = "8444" ]
+}
+
+@test "sync-traefik-gateway-port.sh: a failed check puts Kong back and still exits 0" {
+    echo "GATEWAY_LIVE_PORT=8444" >> "$PROJECT_DIR/.env"
+    HEALTHY_PORT=none GATEWAY_CHECK_TIMEOUT=0 run bash "$SCRIPTS_DIR/sync-traefik-gateway-port.sh" "$PROJECT_DIR"
+    [ "$status" -eq 0 ]
+    [ "$(_traefik_port)" = "8443" ]
+    [ -f "$PROJECT_DIR/secrets/gateway/switch-failed" ]
+}
+
+@test "sync-traefik-gateway-port.sh: rejects a missing deploy dir or .env" {
+    run bash "$SCRIPTS_DIR/sync-traefik-gateway-port.sh"
+    [ "$status" -eq 1 ]
+    run bash "$SCRIPTS_DIR/sync-traefik-gateway-port.sh" "$BATS_TEST_TMPDIR/nope"
+    [ "$status" -eq 1 ]
+}
+
+@test "deploy-site.sh runs the gateway sync after the Traefik file and the backend CA step, before step 8" {
+    local deploy="$REPO_ROOT/deploy-site.sh" ca sync step8
+    ca=$(grep -n 'sync-traefik-backend-ca.sh"$' "$deploy" | head -1 | cut -d: -f1)
+    sync=$(grep -n 'sync-traefik-gateway-port.sh"$' "$deploy" | head -1 | cut -d: -f1)
+    step8=$(grep -n 'STEP 8:' "$deploy" | head -1 | cut -d: -f1)
+    [ -n "$ca" ] && [ -n "$sync" ] && [ -n "$step8" ]
+    [ "$ca" -lt "$sync" ]
+    [ "$sync" -lt "$step8" ]
 }

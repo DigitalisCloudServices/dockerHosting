@@ -1267,6 +1267,15 @@ print(' '.join(bad))
             log_note "Backend CA not applied yet — it is retried on every update-site.sh run"
     fi
 
+    # Live gateway (F2397): update-site.sh ran the site's post-start hook before the Traefik file
+    # above existed, and that hook may have switched the site to APISIX (GATEWAY_LIVE_PORT in the
+    # .env). Point Traefik at the live port now; the same check and revert as on every update.
+    local sync_gateway_script="$SCRIPT_DIR/scripts/sync-traefik-gateway-port.sh"
+    if [[ -f "$traefik_dynamic_dir/${SITE_NAME}.yml" && -f "$sync_gateway_script" && -f "$env_file" ]]; then
+        TRAEFIK_DYNAMIC_DIR="$traefik_dynamic_dir" bash "$sync_gateway_script" "$DEPLOY_DIR" ||
+            log_note "Gateway port not applied yet — it is retried on every update-site.sh run"
+    fi
+
     # ════════════════════════════════════════════════════════════════════════
     # STEP 8: Log rotation + systemd updater timer
     # ════════════════════════════════════════════════════════════════════════
