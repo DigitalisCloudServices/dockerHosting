@@ -126,6 +126,12 @@ fi
 if [[ -f "${PROJECT_DIR}/secrets/vault-kms-enabled" ]]; then
     _compose_files+=("${PROJECT_DIR}/docker-compose.vault-kms.yml")
 fi
+# VelaAir F2396: OpenBao overlay — enabled by secrets/vault-openbao
+# (`velaair vault to-openbao`). Without it an update recreates vault on the Vault image and
+# its old data volume, and the stack loses every secret written since the cutover.
+if [[ -f "${PROJECT_DIR}/secrets/vault-openbao" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.openbao.yml")
+fi
 # VelaAir F490 bug fix (2026-07-13): dev + devhost-inner overlays. Without these
 # the devhost bootstrap's api container is created with only the base compose
 # and misses the ${API_DEV_SOURCE}:/run/artifact/api bind, so artifact-loader

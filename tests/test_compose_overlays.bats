@@ -45,6 +45,16 @@ _compose_file() {
     [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.vault-kms.yml" ]
 }
 
+@test "overlays: vault-openbao marker adds docker-compose.openbao.yml (VelaAir F2396)" {
+    touch "${PROJ}/secrets/vault-openbao"
+    [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.openbao.yml" ]
+}
+
+@test "overlays: vault-kms comes before vault-openbao (VelaAir F2394, F2396)" {
+    touch "${PROJ}/secrets/vault-kms-enabled" "${PROJ}/secrets/vault-openbao"
+    [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.vault-kms.yml:${PROJ}/docker-compose.openbao.yml" ]
+}
+
 @test "overlays: replica, wireguard and dr-source markers combine in order" {
     touch "${PROJ}/secrets/mariadb-replica-enabled" "${PROJ}/secrets/wireguard-enabled" "${PROJ}/secrets/dr-source-enabled"
     [ "$(_compose_file)" = "${PROJ}/docker-compose.yml:${PROJ}/docker-compose.replicas.yml:${PROJ}/docker-compose.wireguard.yml:${PROJ}/docker-compose.dr-source.yml" ]
