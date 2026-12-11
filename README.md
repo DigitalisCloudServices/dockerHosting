@@ -178,6 +178,8 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--deploy-dir <path>` | Deployment directory (default: `/opt/apps/<site-name>`) |
 | `--domain <hostname>` | Site hostname for Traefik routing |
 | `--kong-port <port>` | Internal HTTPS port (default: auto-detect from 8443) |
+| `--apisix-port <port>` | APISIX internal HTTPS port. Default: `APISIX_HTTPS_PORT` in the site's `.env`, else the first free port from 8444 that no site's Kong or APISIX port uses (a single-site host gets 8444). Written to the site's `.env` |
+| `--gateway-live-port <port>` | Port Traefik sends traffic to: the Kong port or the APISIX port. Default: `GATEWAY_LIVE_PORT` in the site's `.env`, else the Kong port. `scripts/update-traefik-port.sh <site>` applies it to Traefik; remove the line to go back to Kong |
 | `--setup-timer <yes\|no>` | Install systemd updater timer (default: yes) |
 | `--non-interactive` | Skip all prompts |
 
@@ -285,7 +287,8 @@ dockerHosting/
 │   ├── decrypt.sh                    # Artifact verification + decryption (AES-256-GCM/CBC)
 │   ├── gcs.sh                        # GCS OAuth2 helpers (_gcs_access_token, _gcs_https_url)
 │   ├── update-site.sh                # Generic artifact updater — runs on every timer cycle
-│   └── update-site-bluegreen.sh      # Opt-in blue/green mode for update-site.sh (sourced)
+│   ├── update-site-bluegreen.sh      # Opt-in blue/green mode for update-site.sh (sourced)
+│   └── update-site-gateway.sh        # Kong to APISIX switch of Traefik's upstream port (sourced)
 ├── docs/
 │   ├── upgrading-pq-crypto.md        # Upgrade guide: TLS 1.3, PQ key exchange, RSA deprecation
 │   └── compliance.md                 # Security posture: ISO 27001 / CIS / NIST mapping
@@ -897,6 +900,26 @@ tick does not retry — run the site's deploy command by hand. `--dry-run` lists
 would be switched; `--pull-only` is unchanged. With the variable unset or false, or the script
 absent, nothing above applies and the updater behaves exactly as before. Code:
 `lib/update-site-bluegreen.sh`; tests: `tests/test_blue_green.bats`.
+
+#### Kong to APISIX switch (automatic)
+
+Kong and APISIX run side by side, each on its own loopback port per site (`KONG_HTTPS_PORT`,
+`APISIX_HTTPS_PORT`; `deploy-site.sh` gives every site its own pair and counts every site's Kong and
+APISIX ports as taken). Traefik forwards to one of them. **Cutover:** the site's post-start gateway hook
+writes `GATEWAY_LIVE_PORT=<APISIX port>` to the `.env` once its parity run passed. Right after the
+post-start hooks, `_sync_traefik_gateway_port` (`lib/update-site-gateway.sh`) points the site's Traefik
+file at `${GATEWAY_LIVE_PORT:-KONG_HTTPS_PORT}` with `scripts/update-traefik-port.sh`, waits for the hot
+reload and checks `/health` and `/api/v1/health` **through Traefik** (the site's `Host()` rule, SNI included;
+retried for at most 20 s). `/health` must answer 200; `/api/v1/health` must answer 200, or 200 or 401 on a
+host with the F177 basic-auth gate on (`KONG_BASIC_AUTH_ENABLED` is anything but `false`, as on UAT); any
+other status (5xx, 404, no answer) fails. A fresh `deploy-site.sh` runs the same step
+(`scripts/sync-traefik-gateway-port.sh`) after it writes the Traefik file, so a host the post-start hook
+already switched does not stay on Kong until its next update. **Rollback, automatic:** if either check fails it puts Kong's port back, removes
+`GATEWAY_LIVE_PORT` from the `.env`, writes `secrets/gateway/switch-failed` (`time=` and `reason=` lines) and
+logs a `WARN`; the update itself still succeeds and Kong keeps serving. A move onto Kong's port is never
+checked, so a revert cannot loop. **Rollback, by hand:** remove the `GATEWAY_LIVE_PORT` line and run
+`scripts/update-traefik-port.sh <site>` (or the next update does it). Code: `lib/update-site-gateway.sh`;
+tests: `tests/test_gateway_switch.bats`.
 
 Trigger an immediate update:
 

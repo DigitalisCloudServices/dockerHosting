@@ -133,10 +133,12 @@ test-traefik: check-deps
 	@bats --recursive tests/traefik/
 
 # lib/decrypt.sh, lib/gcs.sh, the lib/update-site.sh compose overlays and its
-# blue/green mode (update-site.sh's hook tests are test-hooks).
+# blue/green mode, the Kong to APISIX gateway switch and the gateway port allocation
+# (update-site.sh's hook tests are test-hooks).
 test-lib: check-deps
 	@echo "Running lib/ script tests..."
-	@bats --recursive tests/lib/ tests/test_compose_overlays.bats tests/test_blue_green.bats
+	@bats --recursive tests/lib/ tests/test_compose_overlays.bats tests/test_blue_green.bats \
+		tests/test_gateway_switch.bats tests/test_kong_port.bats tests/test_gateway_live_port.bats
 
 test-syntax: check-deps
 	@echo "Running syntax checks..."

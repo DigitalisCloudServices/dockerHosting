@@ -40,6 +40,8 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "${SCRIPT_DIR}/gcs.sh"
 # shellcheck source=update-site-bluegreen.sh
 source "${SCRIPT_DIR}/update-site-bluegreen.sh"
+# shellcheck source=update-site-gateway.sh
+source "${SCRIPT_DIR}/update-site-gateway.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
@@ -119,6 +121,24 @@ fi
 # mariadb-primary without the port and the DR replica loses its primary.
 if [[ -f "${PROJECT_DIR}/secrets/dr-source-enabled" ]]; then
     _compose_files+=("${PROJECT_DIR}/docker-compose.dr-source.yml")
+fi
+# VelaAir F2394: GCP Cloud KMS seal overlay — enabled by secrets/vault-kms-enabled
+# (`velaair vault seal-migrate to-kms`). Without it an update recreates vault on the
+# Shamir config while its storage is KMS-sealed, and vault stays sealed.
+if [[ -f "${PROJECT_DIR}/secrets/vault-kms-enabled" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.vault-kms.yml")
+fi
+# VelaAir F2396: OpenBao overlay — enabled by secrets/vault-openbao
+# (`velaair vault to-openbao`). Without it an update recreates vault on the Vault image and
+# its old data volume, and the stack loses every secret written since the cutover.
+if [[ -f "${PROJECT_DIR}/secrets/vault-openbao" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.openbao.yml")
+fi
+# VelaAir F2397: APISIX gateway beside Kong — enabled by secrets/apisix-enabled. Without it an
+# update recreates the stack without the apisix service and the gateway Traefik points at after
+# the cutover disappears.
+if [[ -f "${PROJECT_DIR}/secrets/apisix-enabled" ]]; then
+    _compose_files+=("${PROJECT_DIR}/docker-compose.apisix.yml")
 fi
 # VelaAir F490 bug fix (2026-07-13): dev + devhost-inner overlays. Without these
 # the devhost bootstrap's api container is created with only the base compose
@@ -387,6 +407,7 @@ if [[ "${_any_stale}" == "false" && "${ALWAYS_RUN_HOOKS}" == "true" && "${_force
     _log "All artifacts up to date — running hooks only (--always-run-hooks)."
     _run_hooks "pre-start"
     _run_hooks "post-start"
+    _sync_traefik_gateway_port
     exit 0
 fi
 
@@ -902,6 +923,10 @@ _sync_traefik_backend_ca() {
         _warn "Traefik backend CA for ${site} not applied — see the messages above"
 }
 _sync_traefik_backend_ca
+
+# Point Traefik at the gateway the post-start hook chose (GATEWAY_LIVE_PORT, else Kong) and check
+# it through Traefik; put Kong back if the check fails. Never fails the update.
+_sync_traefik_gateway_port
 
 _log "Update complete in $(($(date +%s) - _START_TS))s."
 docker compose --project-directory "${PROJECT_DIR}" --env-file "${DOTENV}" ps
