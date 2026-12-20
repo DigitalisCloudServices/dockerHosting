@@ -7,6 +7,13 @@
 # installs it as certs/{{SITE_NAME}}/backend-ca.pem and replaces
 # insecureSkipVerify below with rootCAs, so the backend certificate is
 # verified. insecureSkipVerify stays only for sites without a CA.
+#
+# Retry: a container recreated in place (for example the gateway when its
+# compose config changes) leaves nothing listening on the backend port for a
+# few seconds. Traefik retries a request that never reached the backend
+# instead of answering 502. It stops retrying once the request headers were
+# written to a backend, so a request is not sent twice in normal operation.
+# sync-traefik-retry.sh adds this to site files written before it existed.
 
 http:
   routers:
@@ -18,6 +25,13 @@ http:
       tls: {}
       middlewares:
         - security-headers@file
+        - {{SITE_NAME}}-retry
+
+  middlewares:
+    {{SITE_NAME}}-retry:
+      retry:
+        attempts: 8
+        initialInterval: 200ms
 
   serversTransports:
     {{SITE_NAME}}-transport:

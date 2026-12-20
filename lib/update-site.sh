@@ -924,6 +924,18 @@ _sync_traefik_backend_ca() {
 }
 _sync_traefik_backend_ca
 
+# Site files written before the template had the retry middleware get it here (idempotent).
+# Traefik then retries a request that never reached a backend being recreated. Never fails the update.
+_sync_traefik_retry() {
+    local sync_script="${SCRIPT_DIR}/../scripts/sync-traefik-retry.sh" site
+    site="$(_dotenv_get COMPOSE_PROJECT_NAME || echo "${PROJECT_DIR##*/}")"
+    site="${site:-${PROJECT_DIR##*/}}"
+    [[ -f "${sync_script}" && -f "${TRAEFIK_DYNAMIC_DIR:-/etc/traefik/dynamic}/${site}.yml" ]] || return 0
+    bash "${sync_script}" "${site}" ||
+        _warn "Traefik retry middleware for ${site} not added — see the messages above"
+}
+_sync_traefik_retry
+
 # Point Traefik at the gateway the post-start hook chose (GATEWAY_LIVE_PORT, else Kong) and check
 # it through Traefik; put Kong back if the check fails. Never fails the update.
 _sync_traefik_gateway_port

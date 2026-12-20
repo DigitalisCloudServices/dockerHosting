@@ -568,7 +568,8 @@ check_tls_policy() {
 # ── backend certificate verification (per site) ──────────────────────────────
 
 # For every site config whose app lives in $DEPLOYED_APPS_DIR/<site>, find
-# the site's CA and switch its backend from insecureSkipVerify to verified.
+# the site's CA and switch its backend from insecureSkipVerify to verified, and add the retry
+# middleware to a site file written before the template had it.
 # Never fatal: a site whose certificate does not verify keeps its settings.
 sync_backend_cas() {
     local config site
@@ -580,6 +581,7 @@ sync_backend_cas() {
         TRAEFIK_DYNAMIC_DIR="$TRAEFIK_DYNAMIC_DIR" TRAEFIK_CERTS_DIR="$TRAEFIK_CERTS_DIR" \
             DEPLOYED_APPS_DIR="$DEPLOYED_APPS_DIR" \
             bash "$SCRIPT_DIR/sync-traefik-backend-ca.sh" "$site" || true
+        TRAEFIK_DYNAMIC_DIR="$TRAEFIK_DYNAMIC_DIR" bash "$SCRIPT_DIR/sync-traefik-retry.sh" "$site" || true
     done
 }
 

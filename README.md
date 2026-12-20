@@ -222,6 +222,8 @@ curl -s http://127.0.0.1:8080/api/http/routers
 
 Config files are written to `/etc/traefik/dynamic/<site-name>.yml`.
 
+**Retry on recreate.** Each site file defines a `<site>-retry` middleware (`attempts: 8`, `initialInterval: 200ms`) and lists it on the router after `security-headers@file`. A container recreated in place (for example the gateway, when its compose config changes) leaves nothing listening on the backend port for a few seconds; Traefik retries such a request instead of answering 502. Traefik v3.6 retries only while the request headers have not been written to a backend (its retry middleware clears the retry flag in the `WroteHeaders` and `WroteRequest` trace hooks), so a request a backend has started to receive is not sent twice. Once a backend answers, whatever the status, retrying stops. Site files written before this existed get the middleware from `scripts/sync-traefik-retry.sh <site>` (idempotent), which `update-site.sh` runs after every update and `install-traefik.sh` runs for every deployed site. `update-traefik-port.sh` and `sync-traefik-backend-ca.sh` leave it alone.
+
 ### SSL certificates
 
 | Mode | How |
@@ -300,6 +302,7 @@ dockerHosting/
 │   ├── add-traefik-site.sh           # Add a site to Traefik (DOMAIN PORT)
 │   ├── remove-traefik-site.sh        # Remove a site from Traefik
 │   ├── sync-traefik-backend-ca.sh    # Verify a site's backend cert against its CA
+│   ├── sync-traefik-retry.sh         # Add the retry middleware to an older site file
 │   ├── configure-firewall.sh         # UFW: default-deny inbound + egress allow-list
 │   ├── harden-kernel.sh              # sysctl: ASLR, SYN cookies, BPF, ptrace
 │   ├── harden-docker.sh              # Docker daemon: icc=false, seccomp, userns-remap
@@ -328,7 +331,7 @@ dockerHosting/
 │   │   ├── cloudflare-ips.txt        # Cloudflare edge CIDRs, spliced into traefik.yml at install time
 │   │   ├── middleware.yml            # Shared security headers + rate limiting
 │   │   ├── tls.yml                   # TLS policy: TLS 1.3 only, ML-KEM hybrid, optional strict SNI
-│   │   └── site.yml.template         # Per-site dynamic config (HTTPS backend; CA-verified via sync-traefik-backend-ca.sh)
+│   │   └── site.yml.template         # Per-site dynamic config (HTTPS backend; CA-verified via sync-traefik-backend-ca.sh; retry middleware)
 │   ├── logrotate.conf.template       # Log rotation template
 │   ├── systemd.service.template      # Systemd service template
 │   └── env.template                  # Environment file template
@@ -338,6 +341,7 @@ dockerHosting/
 │   ├── traefik/
 │   │   ├── test_add_site.bats        # Tests for add-traefik-site.sh
 │   │   ├── test_remove_site.bats     # Tests for remove-traefik-site.sh
+│   │   ├── test_sync_retry.bats      # Retry middleware: template, rewrites, sync-traefik-retry.sh
 │   │   └── test_install_traefik.bats # Tests for install-traefik.sh
 │   ├── test_syntax.bats              # bash -n syntax check for all 33 scripts
 │   └── test_arg_validation.bats      # Argument validation for key scripts
