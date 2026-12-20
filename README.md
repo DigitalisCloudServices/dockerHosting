@@ -1335,8 +1335,10 @@ VelaAir writes its own through `db-sync` (VelaAir F1359).
 ### MariaDB slow query log (New Relic)
 
 A site whose MariaDB writes a slow query log (`slow_query_log=ON`) can have it forwarded to New
-Relic Logs, parsed, with every literal removed. Run once per site, as root, after the agent is installed and after any change of a log's path, with
-one `<server>=<container>` argument per database server:
+Relic Logs, parsed, with every literal removed. The same script rotates the slow log and the
+MariaDB error log, with or without New Relic. Run once per site, as root, after the agent is
+installed (if the host has one) and after any change of a log's path, with one
+`<server>=<container>` argument per database server:
 
 ```bash
 sudo ./scripts/setup-slowlog-forwarding.sh <site> primary=<container> replica-1=<container> ...
@@ -1350,7 +1352,9 @@ rotated `.log.1`; give the path as a third `=` part when a data directory holds 
 forwarder already sees the host read-only at `/host`, so nothing is mounted. Per server the script
 writes the Fluent Bit pipeline `fluent-bit/pipelines/<site>-<server>-slowlog.conf` (restarting the
 `newrelic-fluent-bit` container once, only if something changed; the agent is not restarted) and
-`/etc/logrotate.d/<site>-<server>-slowlog`.
+`/etc/logrotate.d/<site>-<server>-slowlog`. On a host without New Relic (no forwarder, so no
+pipelines directory: a UAT or dev host) it writes only the logrotate file, skips the pipeline and
+the restart, and prints `No log forwarder on this host`.
 
 **The forwarder.** The agent image (`newrelic/infrastructure-bundle`) has no Fluent Bit binary, so its
 `logging.d` cannot forward logs. `install-observability.sh --provider=newrelic` therefore runs
@@ -1392,6 +1396,15 @@ real filter under LuaJIT against a MariaDB 11.8 log (`tests/test_slowlog_forward
 credential for it is on the host. MariaDB opens the log in append mode, so it writes on at the new end
 of the truncated file. The logrotate timer is daily, so the log is capped at 100 MB plus a day of growth.
 The rotated copies keep the raw statements; only the forwarded copy is normalised.
+
+The same stanza rotates the MariaDB error log, `<datadir>/*.err` (`mariadbd.err` on a primary,
+`mariadbd-replica.err` on a replica), which grows without bound otherwise and had reached 94 MB on
+a UAT host. It is rotated the same way and kept the same. The error log is added only when the data
+directory is discovered. With an explicit `<host_slowlog_path>` the script cannot know where the
+error log is, and `*.err` beside the slow log could match files in a shared directory such as
+`/var/log` that are not MariaDB's, so only the slow log is rotated; list the error log in a
+logrotate file of your own in that case. The server audit log rotates itself
+(`server_audit_file_rotate_size`) and is left alone.
 
 **NRQL** (the dashboard widgets and the alert are created in New Relic, not by this repository):
 

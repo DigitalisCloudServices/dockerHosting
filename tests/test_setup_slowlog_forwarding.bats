@@ -58,7 +58,7 @@ teardown() {
     [ ! -e "$OBS_OPT_DIR/newrelic/logging.d" ]
 
     rot="$LOGROTATE_DIR/mysite-primary-slowlog"
-    assert_file_contains "$rot" '/var/lib/docker/volumes/mysite_dbdata/_data/*slow*.log {'
+    assert_file_contains "$rot" '/var/lib/docker/volumes/mysite_dbdata/_data/*slow*.log /var/lib/docker/volumes/mysite_dbdata/_data/*.err {'
     assert_file_contains "$rot" 'maxsize 100M'
     assert_file_contains "$rot" 'copytruncate'
     assert_file_contains "$rot" 'rotate 3'
@@ -86,6 +86,9 @@ for n in ('slow_queries.log.1', 'slow_queries.log.2.gz', 'ib_buffer_pool'):
     [ "$output" = "0" ]
     assert_file_contains "$PIPELINES_DIR/mysite-primary-slowlog.conf" 'Path              /host/srv/db/slow-queries.log'
     assert_file_contains "$LOGROTATE_DIR/mysite-primary-slowlog" '/srv/db/slow-queries.log {'
+    # The error log's place is unknown, so it is not guessed from the slow log's directory.
+    run bash -c "grep '^/' '$LOGROTATE_DIR/mysite-primary-slowlog' | grep -c '\\.err'"
+    [ "$output" = "0" ] || return 1
 }
 
 @test "slowlog setup: several servers of one site get their own files, tags and a single restart" {
@@ -166,11 +169,36 @@ for n in ('slow_queries.log.1', 'slow_queries.log.2.gz', 'ib_buffer_pool'):
     [ "$status" -eq 1 ]
 }
 
-@test "slowlog setup: stops when the forwarder is not installed" {
+@test "slowlog setup: without a forwarder it still writes the rotation, and no pipeline" {
+    # UAT and a dev host run no New Relic agent, so no forwarder, and their logs still need rotating.
     rmdir "$PIPELINES_DIR"
+    run bash "$SCRIPT" mysite primary=mysite-mariadb-primary-1 replica-1=mysite-mariadb-replica-1-1
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"No log forwarder on this host"* ]] || return 1
+    [ ! -e "$PIPELINES_DIR" ] || return 1
+    assert_file_contains "$LOGROTATE_DIR/mysite-primary-slowlog" '_data/*slow*.log '
+    assert_file_contains "$LOGROTATE_DIR/mysite-primary-slowlog" '_data/*.err {'
+    assert_file_exists "$LOGROTATE_DIR/mysite-replica-1-slowlog"
+    # Nothing to restart.
+    run grep -c restart "$DOCKER_LOG"
+    [ "$output" = "0" ] || return 1
+}
+
+@test "slowlog setup: a rotation-only run twice changes nothing" {
+    rmdir "$PIPELINES_DIR"
+    bash "$SCRIPT" mysite primary=c=/srv/a/slow.log
     run bash "$SCRIPT" mysite primary=c=/srv/a/slow.log
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"install-observability.sh --provider=newrelic first"* ]]
+    [ "$status" -eq 0 ]
+    [[ "$output" != *"Wrote"* ]] || return 1
+}
+
+@test "slowlog setup: an existing hand-written rotation is replaced by the rendered one" {
+    # The file UAT was given by hand before this script wrote it: one stanza, no comments.
+    printf '/d/*slow*.log /d/*.err {\n    daily\n}\n' > "$LOGROTATE_DIR/mysite-primary-slowlog"
+    run bash "$SCRIPT" mysite primary=c=/d/slow.log
+    [ "$status" -eq 0 ]
+    assert_file_contains "$LOGROTATE_DIR/mysite-primary-slowlog" 'copytruncate'
+    assert_file_contains "$LOGROTATE_DIR/mysite-primary-slowlog" '/d/slow.log {'
 }
 
 @test "slowlog setup: stops when the container has no data mount to look in" {
