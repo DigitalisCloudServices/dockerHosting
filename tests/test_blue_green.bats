@@ -285,6 +285,52 @@ _infra_artifact_changing() {
     [[ "$output" != *"IN-PLACE RECREATE"* ]]
 }
 
+# Give kong the published port the .env names under key $1.
+_gateway_port() {
+    python3 - "$COMPOSE_JSON" <<'PY'
+import json, sys
+c = json.load(open(sys.argv[1]))
+c["services"]["kong"]["ports"] = [{"target": 9443, "published": "8444", "host_ip": "127.0.0.1"}]
+c["services"]["redis"]["ports"] = [{"target": 6379, "published": "6379"}]
+json.dump(c, open(sys.argv[1], "w"))
+PY
+    echo "$1=8444" >> "${PROJ}/.env"
+}
+
+@test "bluegreen on: the gateway comes up alone and last, whichever .env key names its port" {
+    _install_bg_script
+    _enable_bg
+    local key
+    for key in GATEWAY_LIVE_PORT KONG_HTTPS_PORT APISIX_HTTPS_PORT; do
+        _infra_fixture
+        _gateway_port "$key"
+        : > "$CALLS"
+        _update --skip-artifact-download --force
+        [ "$status" -eq 0 ]
+        [ "$(_docker_calls | grep ' up ')" = "$(printf '%s\n' \
+            'docker compose up -d --no-deps redis proxysql mariadb-primary' \
+            'docker compose up -d --force-recreate --no-deps worker-ingest admin' \
+            'docker compose up -d --no-deps kong')" ]
+        sed "/^${key}=/d" "${PROJ}/.env" > "${PROJ}/.env.new"
+        mv "${PROJ}/.env.new" "${PROJ}/.env"
+    done
+}
+
+@test "bluegreen on: a gateway whose config file changed is force-recreated alone, after the workers" {
+    _install_bg_script
+    _enable_bg
+    _infra_fixture
+    _gateway_port GATEWAY_LIVE_PORT
+    _infra_artifact_changing kong.yml
+    _update --skip-artifact-download --force
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"IN-PLACE RECREATE kong (bind-mounted config changed: ${PROJ}/kong.yml)"* ]]
+    [ "$(_docker_calls | grep ' up ')" = "$(printf '%s\n' \
+        'docker compose up -d --no-deps redis proxysql mariadb-primary' \
+        'docker compose up -d --force-recreate --no-deps worker-ingest admin' \
+        'docker compose up -d --force-recreate --no-deps kong')" ]
+}
+
 # ── --dry-run and --pull-only ─────────────────────────────────────────────────
 
 @test "bluegreen on: --dry-run reports the switch-over and changes nothing" {

@@ -192,14 +192,37 @@ _bluegreen_changed_mounts() {
         awk -F'\t' '{ f[$1] = f[$1] (f[$1] == "" ? "" : ", ") $2 } END { for (s in f) print s "\t" f[s] }' || true
 }
 
+# Print the service that publishes the port Traefik forwards to (GATEWAY_LIVE_PORT,
+# else KONG_HTTPS_PORT, else APISIX_HTTPS_PORT), or nothing when none does.
+_bluegreen_gateway_service() {
+    local port
+    port="$(_dotenv_get GATEWAY_LIVE_PORT || true)"
+    port="${port:-$(_dotenv_get KONG_HTTPS_PORT || true)}"
+    port="${port:-$(_dotenv_get APISIX_HTTPS_PORT || true)}"
+    [[ -n "${port}" ]] || return 0
+    docker compose --project-directory "${PROJECT_DIR}" --env-file "${DOTENV}" config --format json 2> /dev/null |
+        python3 -c "
+import json, sys
+for svc, cfg in json.load(sys.stdin).get('services', {}).items():
+    if any(str(p.get('published', '')) == sys.argv[1] for p in cfg.get('ports', [])):
+        print(svc)
+        break
+" "${port}" 2> /dev/null || true
+}
+
 # Infra updated with blue/green on.  The labelled services are switched over
 # later, vault keeps its rule, and a plain `up -d --no-deps` recreates a service
 # only when compose sees its own config change.  Force-recreate just the services
 # that load an artifact (workers, admin) and those whose bind-mounted config file
 # changed.  Recreating the rest (kong, mariadb, redis, ...) on every release would
 # be an outage.
+#
+# The gateway goes last, in an `up` of its own.  Compose recreates every container
+# of one `up` before it starts any, so a gateway in the workers' group is down
+# until the slowest of them is recreated (90 s on UAT, 2026-12-22; VelaAir F2406).
 _bluegreen_infra_up() {
-    local svc files artifacts changed plain="" recreate=""
+    local svc files artifacts changed gateway plain="" recreate="" gateway_up="" gateway_force=""
+    gateway="$(_bluegreen_gateway_service)"
     artifacts=" $(_services_with_label artifact '*' | tr '\n' ' ')"
     changed="$(_bluegreen_changed_mounts)"
     for svc in $(docker compose --project-directory "${PROJECT_DIR}" --env-file "${DOTENV}" config --services 2> /dev/null); do
@@ -209,14 +232,23 @@ _bluegreen_infra_up() {
             recreate+="${svc} "
         elif [[ -n "${files}" ]]; then
             _log "IN-PLACE RECREATE ${svc} (bind-mounted config changed: ${files})"
-            recreate+="${svc} "
+            if [[ "${svc}" == "${gateway}" ]]; then
+                gateway_up="${svc}"
+                gateway_force="--force-recreate"
+            else
+                recreate+="${svc} "
+            fi
+        elif [[ "${svc}" == "${gateway}" ]]; then
+            gateway_up="${svc}"
         else
             plain+="${svc} "
         fi
     done
-    _log "Infra updated (blue/green) — up: ${plain:-none}; force-recreate: ${recreate:-none}"
+    _log "Infra updated (blue/green) — up: ${plain:-none}; force-recreate: ${recreate:-none}; gateway, last: ${gateway_up:-none}${gateway_force:+ (force-recreate)}"
     # shellcheck disable=SC2086
     [[ -z "${plain}" ]] || _dc_up_with_recover -d --no-deps ${plain}
     # shellcheck disable=SC2086
     [[ -z "${recreate}" ]] || _dc_up_with_recover -d --force-recreate --no-deps ${recreate}
+    # shellcheck disable=SC2086
+    [[ -z "${gateway_up}" ]] || _dc_up_with_recover -d ${gateway_force} --no-deps "${gateway_up}"
 }
