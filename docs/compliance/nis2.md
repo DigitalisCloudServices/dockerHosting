@@ -1,5 +1,7 @@
 # UK NIS Regulations / EU NIS2 Directive
 
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+
 ## Overview
 
 **UK NIS Regulations 2018** apply to Operators of Essential Services (OES) and Digital Service Providers (DSPs), including cloud computing services, online marketplaces, and online search engines. The UK Cyber Security and Resilience (CS&R) Bill is progressing through Parliament and will expand scope and tighten requirements.
@@ -16,11 +18,13 @@ The deploying organisation must determine their own NIS2 scope based on sector a
 
 ## Executive Summary
 
-**Estimated NIS2 technical readiness: ~72% (known) ~ ~78% (assumed)**
+**Estimated NIS2 technical readiness: ~72% (known) ~ ~78% (assumed)** — to be re-scored
+
+The score dates from 2026-05-03 and does not take the items under review into account.
 
 The range reflects controls satisfied by external architecture pending deployment validation: MFA at VPN/bastion (Art 21(2)(j)), platform-level container egress filtering, Cloudflare and ModSecurity perimeter availability and monitoring contributions, and NewRelic log retention configuration (operational action required).
 
-The combination of the four-layer perimeter (Cloudflare → Edge FW → ModSecurity → Host), NewRelic infrastructure monitoring, and the IaC-based DR model provides strong coverage of NIS2's availability, monitoring, and business continuity requirements. The CI/CD signed artefact pipeline addresses the supply chain security measures.
+The four-layer perimeter (Cloudflare → Edge FW → ModSecurity → Host) and the IaC-based DR model support NIS2's availability and business continuity requirements. Monitoring is partial: the NewRelic agent is optional and covers metrics. The CI/CD pipeline signs artifacts. Logging, alerting and artifact verification have items under review (G10, G12, G14).
 
 MFA is satisfied at the VPN/bastion access layer. The main partial-coverage areas are real-time incident detection (AIDE is daily batch, NewRelic infrastructure monitoring is not a SIEM) and formal risk analysis documentation (organisational, not infrastructure).
 
@@ -66,8 +70,8 @@ Technical measures from this list are assessed below. Organisational measures (p
 | WAF + OWASP ruleset | Cloudflare | Incident handling (web-layer detection); network security |
 | Application-layer WAF | ModSecurity (DMZ) | Network security; incident detection |
 | MFA enforcement | VPN / SSH bastion | MFA for administrative access (Art 21(2)(j)) |
-| Remote log retention | NewRelic | Monitoring; incident detection; log evidence |
-| Infrastructure monitoring + alerting | NewRelic | Incident handling; effectiveness assessment |
+| Remote log retention | Under review (G10) | Incident evidence |
+| Infrastructure monitoring + alerting | NewRelic (optional agent) | Incident handling; effectiveness assessment |
 | Application data backup | Application team | Business continuity |
 | External data replication | Application team | Business continuity; availability |
 | IaC-based DR (~20 min recovery) | Architecture | Business continuity; DR |
@@ -89,11 +93,11 @@ Technical measures from this list are assessed below. Organisational measures (p
 | Area | Status | Detail |
 |---|---|---|
 | Web-layer attack detection | ✓ | Cloudflare WAF + ModSecurity in real time |
-| Infrastructure anomaly detection | ✓ | NewRelic infrastructure agent; metrics, process monitoring, alerting |
-| SSH brute-force detection | ✓ | fail2ban with progressive bans and email alerts |
-| Audit event shipping (off-host) | ✓ | auditd → NewRelic; Traefik access logs → NewRelic |
-| File integrity detection | ~ | AIDE daily batch; real-time FIM not implemented — see [gaps.md](gaps.md) |
-| Real-time host IDS | ~ | NewRelic infrastructure monitoring provides anomaly alerting; syscall/kernel-level IDS not implemented |
+| Infrastructure anomaly detection | ~ | NewRelic infrastructure agent (metrics, process monitoring) where installed (optional); alerts are set up in the NewRelic account |
+| SSH brute-force detection | ✓ | fail2ban with progressive bans. Alerting is under review (G14) |
+| Audit event shipping (off-host) | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
+| File integrity detection | ~ | AIDE daily batch; real-time FIM not implemented (G4). Alerting is under review — see [gaps.md](gaps.md) G14 |
+| Real-time host IDS | ✗ | Syscall/kernel-level IDS not implemented; NewRelic metrics are not an IDS |
 | Formal incident response runbooks | Out of scope | Organisational deliverable |
 
 ### Business Continuity and DR
@@ -108,9 +112,9 @@ Technical measures from this list are assessed below. Organisational measures (p
 
 | Area | Status | Detail |
 |---|---|---|
-| Container image vulnerability management | ✓ | Trivy blocks deployment on CRITICAL CVEs at deploy time |
-| Signed software delivery | ✓ | CI/CD delivers encrypted, signed artefacts validated at host before deployment |
-| Image signing at container layer | ~ | CI/CD supply chain provides integrity; image-layer Cosign/DCT not implemented — see [cis-docker.md](cis-docker.md) |
+| Container image vulnerability management | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Signed software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see [gaps.md](gaps.md) G12 |
+| Image signing at container layer | Under review | Our own images are signed when they are built — see [cis-docker.md](cis-docker.md) and G11 |
 
 ### Security in Acquisition, Development, and Maintenance
 
@@ -124,7 +128,7 @@ Technical measures from this list are assessed below. Organisational measures (p
 | Area | Status | Detail |
 |---|---|---|
 | Assessment tooling available | ✓ | lynis, docker-bench-security available for on-demand assessment |
-| NewRelic dashboards | ✓ | Continuous infrastructure monitoring |
+| NewRelic dashboards | ~ | Infrastructure monitoring where the optional agent is installed; dashboards are created in the NewRelic account |
 | Scheduled assessment cadence | ~ | No scheduled quarterly lynis/docker-bench runs — see [gaps.md](gaps.md) |
 
 ### Cryptography
@@ -140,8 +144,8 @@ Technical measures from this list are assessed below. Organisational measures (p
 
 | Area | Status | Detail |
 |---|---|---|
-| Access control policy | ✓ | Key-only SSH; PAM password policy + lockout; per-command sudoers; per-site isolation |
-| Least privilege | ✓ | No docker group; site users cannot access other sites |
+| Access control policy | ~ | Key-only SSH; PAM password policy + lockout; per-site system users. Under review (G13) |
+| Least privilege | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
 | Admin account management | ✓ | No shared admin accounts; dedicated per-site users |
 
 ### MFA and Continuous Authentication
@@ -161,12 +165,12 @@ NIS2 requires incident detection capability to support the 24-hour early warning
 |---|---|---|
 | Cloudflare WAF | Web-layer attack detection; L7 DDoS; bot detection | Perimeter only; real-time |
 | ModSecurity WAF | Application-layer web attack detection | DMZ layer; real-time |
-| NewRelic infrastructure | Host metrics, process monitoring, log shipping, alerts | Real-time infrastructure anomaly detection |
-| fail2ban | SSH brute-force | Reactive; alerts on threshold breach |
-| AIDE | File integrity changes on host | Daily batch; not real-time |
-| auditd → NewRelic | Syscall/file audit trail | Off-host; correlation requires NR alert policies (operational) |
+| NewRelic infrastructure | Host metrics, process monitoring | Optional agent |
+| fail2ban | SSH brute-force | Reactive; bans the address |
+| AIDE | File integrity changes on host | Daily batch |
+| auditd | Syscall/file audit trail | See G10 |
 
-**Assessment:** The Cloudflare + ModSecurity + NewRelic combination provides credible incident detection capability for NIS2 purposes. Real-time infrastructure anomaly detection is available. The absence of a kernel-level HIDS means some classes of attack would only be detected on the next AIDE run (24h). NewRelic alert policy configuration (defining specific alert rules) is an operational decision, not an infrastructure gap.
+**Assessment (corrected 2026-12-23):** Cloudflare and ModSecurity, where in place, detect web-layer attacks. On the host itself, events are recorded; alerting and off-host copies are not fully met and are under review (G10, G14). Meeting the 24-hour early warning obligation depends on closing them, and on operational processes.
 
 ---
 
@@ -176,10 +180,10 @@ NIS2 applicability depends on the deploying organisation's sector and size — t
 
 The formal organisational obligations of NIS2 (registration with competent authority, incident reporting timelines, board accountability, supplier contracts) are not addressable by infrastructure automation.
 
-Real-time host IDS (e.g., Wazuh HIDS) would improve the incident detection posture but represents a significant operational investment — alert tuning, false positive management, ongoing maintenance. The NewRelic + AIDE combination provides a proportionate detection capability for the current scale and risk profile. Wazuh remains a P3 future consideration as the fleet grows.
+Real-time host IDS (e.g., Wazuh HIDS) would improve the incident detection posture but represents a significant operational investment — alert tuning, false positive management, ongoing maintenance. Closing G10 and G14 comes first. Wazuh remains a P3 future consideration as the fleet grows.
 
 Open technical gaps are tracked in [gaps.md](gaps.md).
 
 ---
 
-*Last updated: 2026-05-03*
+*Last full review: 2026-05-03. Claims corrected: 2026-12-23.*

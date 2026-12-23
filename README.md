@@ -6,7 +6,7 @@ Server setup and deployment automation for Debian Trixie servers hosting Docker-
 
 > **Upgrading an existing host:** TLS 1.3 + post-quantum key exchange, verified backend TLS and the RSA deprecation are applied by re-running `setup.sh`; the manual steps are in [docs/upgrading-pq-crypto.md](docs/upgrading-pq-crypto.md).
 
-> **Security posture:** See [docs/compliance.md](docs/compliance.md) for a full mapping of implemented controls against ISO 27001:2022, CIS Benchmarks (Linux + Docker), and NIST SP 800-53.
+> **Security posture:** See [docs/compliance.md](docs/compliance.md) for a mapping of controls against ISO 27001:2022, CIS Benchmarks (Linux + Docker), and NIST SP 800-53, and [docs/compliance/gaps.md](docs/compliance/gaps.md) for the open gaps.
 
 ## Purpose
 
@@ -41,7 +41,7 @@ sudo ./setup.sh
 - Optionally configures SSH MFA (TOTP), GRUB bootloader password, and email notifications
 - Sets up log rotation
 
-**After setup:** Log out and log back in for group changes to take effect.
+**After setup:** Log out and log back in for group changes to take effect. Treat every account in the `docker` group as an administrator of the host, and remove the ones that do not need it (`sudo gpasswd -d <user> docker`).
 
 > **Re-running on a server with nginx:** `setup.sh` detects an existing nginx install and prompts to migrate automatically (migrates site configs + SSL certs, uninstalls nginx) or skip.
 
@@ -155,10 +155,10 @@ sudo ./deploy-site.sh \
 1. Creates a dedicated system user (`nologin`) and deployment directory
 2. Authenticates to GCS and downloads the `infra` artifact (bootstrap only — contains `docker-compose.yml`, nginx/Kong config, and any project-specific scripts)
 3. Extracts the infra artifact, generates application secrets
-4. Copies GCS and decryption keys into `infra/secrets/` (root-only, mode 600)
+4. Copies the GCS and decryption keys into `<deploy-dir>/secrets/` (root-only directory; the private keys are mode 600)
 5. Writes a minimal `.env` (COMPOSE_PROJECT_NAME, GCS bucket, Kong port, registry, infra hash)
 6. Calls `lib/update-site.sh <deploy-dir> --trigger bootstrap` — downloads all remaining artifacts, runs `bootstrap` lifecycle hooks, and starts the stack
-7. Configures Traefik routing, log rotation, and a systemd timer for ongoing updates
+7. Configures log rotation and a systemd timer for ongoing updates, and offers to add the Traefik route. With `--non-interactive` it only prints the `add-traefik-site.sh` command: run it yourself to route traffic to a new site
 
 `deploy-site.sh` has no knowledge of what artifact types a site uses beyond `infra`.
 All site-specific artifact types (e.g. `frontend`, `wordpress`) are declared in the
@@ -171,8 +171,10 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--site-name <name>` | Site name — alphanumeric + hyphens (required) |
 | `--mode <production\|development>` | Default: `production` |
 | `--gcs-key-file <path>` | GCS service account JSON key (required in production) |
-| `--gcs-bucket <url>` | GCS bucket URL (default: from site's `.env`) |
+| `--gcs-bucket <url>` | GCS bucket URL. The default is a placeholder (`gs://example-artifacts`), so set it |
 | `--gcs-prefix <path>` | Optional subfolder prefix inside the bucket (for shared buckets) |
+| `--channel <name>` | Release channel: the server reads `channels/<name>.json` (default: `main-latest`). Written to the site's `.env` as `RELEASE_CHANNEL` |
+| `--ar-registry <host>` | Artifact Registry host to log in to (default: `europe-west2-docker.pkg.dev`) |
 | `--artifact-aes-key-file <path>` | AES-256 key file for artifact decryption |
 | `--artifact-signing-pub-key-file <path>` | Signing public key file (PEM) for artifact verification — one or more keys: ML-DSA-87, ECDSA P-384, legacy RSA |
 | `--deploy-dir <path>` | Deployment directory (default: `/opt/apps/<site-name>`) |
@@ -180,7 +182,13 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--kong-port <port>` | Internal HTTPS port (default: auto-detect from 8443) |
 | `--apisix-port <port>` | APISIX internal HTTPS port. Default: `APISIX_HTTPS_PORT` in the site's `.env`, else the first free port from 8444 that no site's Kong or APISIX port uses (a single-site host gets 8444). Written to the site's `.env` |
 | `--gateway-live-port <port>` | Port Traefik sends traffic to: the Kong port or the APISIX port. Default: `GATEWAY_LIVE_PORT` in the site's `.env`, else the Kong port. `scripts/update-traefik-port.sh <site>` applies it to Traefik; remove the line to go back to Kong |
-| `--setup-timer <yes\|no>` | Install systemd updater timer (default: yes) |
+| `--site-user <name>` | System user that owns the deployment directory |
+| `--create-user <yes\|no>` | Create that user if it is missing (default: yes) |
+| `--setup-logrotate <yes\|no>` | Install log rotation for the site (default: yes) |
+| `--setup-timer <yes\|no>` | Install systemd updater timer (default: yes; no in development mode) |
+| `--env-file <path>` | Merge the keys in this file into the site's `.env` |
+| `--env-set KEY=VALUE` | Set one `.env` key; repeatable, and wins over `--env-file` |
+| `--force` | Force the first stack start, even when nothing looks out of date |
 | `--non-interactive` | Skip all prompts |
 
 ## Traefik Proxy
@@ -189,7 +197,9 @@ Traefik replaces system-level nginx as the boundary reverse proxy. It runs as a 
 
 ### Cloudflare-trusted forwarded headers
 
-Production traffic flows Cloudflare → Traefik → Kong. `templates/traefik/traefik.yml` sets `forwardedHeaders.trustedIPs` on both the `web` and `websecure` entryPoints, populated from `templates/traefik/cloudflare-ips.txt` (one CIDR per line, `#` comments and blank lines ignored) at `write_configs` time in `scripts/install-traefik.sh`. This is what makes Traefik trust the Cloudflare edge as a proxy and pass through Cloudflare's `X-Forwarded-For` / `X-Forwarded-Proto` instead of discarding them and substituting the edge's own IP.
+> The options and variables here use Kong names (`--kong-port`, `KONG_HTTPS_PORT`, `GATEWAY_LIVE_PORT`). They also apply to a site whose API gateway is APISIX.
+
+Production traffic flows Cloudflare → Traefik → the site's API gateway (Kong or APISIX). `templates/traefik/traefik.yml` sets `forwardedHeaders.trustedIPs` on both the `web` and `websecure` entryPoints, populated from `templates/traefik/cloudflare-ips.txt` (one CIDR per line, `#` comments and blank lines ignored) at `write_configs` time in `scripts/install-traefik.sh`. This is what makes Traefik trust the Cloudflare edge as a proxy and pass through Cloudflare's `X-Forwarded-For` / `X-Forwarded-Proto` instead of discarding them and substituting the edge's own IP.
 
 Without this, every request Kong sees has a Cloudflare PoP address (`141.101.x`, `162.158.x`, `172.64-172.71.x`, …) as its client IP, never the real visitor — so per-IP rate limiting counts per Cloudflare PoP instead of per user.
 
@@ -258,7 +268,11 @@ The backend's own minimum TLS version is set by the site (e.g. Kong's `KONG_SSL_
 
 ### Dashboard
 
-The Traefik dashboard is available at `http://127.0.0.1:8080` (localhost only — not exposed externally). Its password is stored as a bcrypt hash (`mkpasswd`, from the `whois` package); an older apr1 (MD5-based) hash is re-hashed in place on the next run, without changing the password.
+The Traefik dashboard answers at `http://127.0.0.1:8080` on the host.
+
+> **Use the dashboard and its API only from the host itself**, for example with `curl`. In the firewall in front of the host, allow only the ports that you publish (normally 80 and 443). Access control for the dashboard is under review ([gaps.md](docs/compliance/gaps.md) G2).
+
+The password is stored as a bcrypt hash (`mkpasswd`, from the `whois` package); an older apr1 (MD5-based) hash is re-hashed in place on the next run, without changing the password.
 
 ### Idempotency and config drift
 
@@ -297,6 +311,7 @@ dockerHosting/
 ├── scripts/                          # Modular setup scripts
 │   ├── migrate-fstab-to-uuid.sh      # /etc/fstab kernel device names -> UUID= (first setup step)
 │   ├── install-docker.sh             # Docker installation (GPG-verified repo)
+│   ├── recover-docker.sh             # Restore the last daemon.json backup, or a minimal one, and restart Docker
 │   ├── install-packages.sh           # Package installation
 │   ├── install-traefik.sh            # Traefik boundary proxy installation
 │   ├── add-traefik-site.sh           # Add a site to Traefik (DOMAIN PORT)
@@ -309,7 +324,8 @@ dockerHosting/
 │   ├── harden-shared-memory.sh       # /dev/shm: noexec, nodev, nosuid, size
 │   ├── harden-ssh.sh                 # SSH: key-only, post-quantum key exchange, Ed25519 first, no forwarding
 │   ├── harden-bootloader.sh          # GRUB password (optional, CIS 1.4)
-│   ├── harden-compose.sh             # Generate docker-compose.override.yml with cap_drop/no-new-privileges
+│   ├── harden-usb.sh                 # Block USB storage, FireWire and Thunderbolt (optional)
+│   ├── harden-compose.sh             # Generate docker-compose.override.yml with cap_drop/no-new-privileges (run by hand)
 │   ├── setup-ntp.sh                  # chrony NTP hardening (ISO A.8.17)
 │   ├── setup-apparmor.sh             # AppArmor MAC + Docker default profile
 │   ├── setup-pam-policy.sh           # PAM: password complexity + account lockout
@@ -317,19 +333,22 @@ dockerHosting/
 │   ├── setup-aide.sh                 # AIDE file integrity monitoring
 │   ├── setup-fail2ban-enhanced.sh    # fail2ban: progressive SSH bans
 │   ├── setup-ssh-mfa.sh              # SSH TOTP MFA via libpam-google-authenticator (optional)
-│   ├── scan-image.sh                 # Trivy container image vulnerability scanner
+│   ├── scan-image.sh                 # Trivy container image vulnerability scanner (run by hand)
+│   ├── run-report.sh                 # Host audit report (setup.sh --report)
+│   ├── setup-secret-scan.sh          # gitleaks pre-commit hook for a site repository
+│   ├── check-*.sh                    # Code quality checks used by the Makefile
 │   ├── setup-auto-updates.sh         # unattended-upgrades (daily security patches)
 │   ├── setup-users.sh                # User and permission management
 │   ├── setup-logrotate.sh            # Log rotation configuration
 │   ├── setup-email.sh                # Email notification setup (msmtp)
 │   ├── setup-docker-network.sh       # Per-site Docker bridge networks
-│   ├── setup-docker-permissions.sh   # Least-privilege sudoers rules per site
+│   ├── setup-docker-permissions.sh   # Per-command sudoers rules per site
 │   └── configure-site.sh             # Site-specific configuration
 ├── templates/                        # Configuration templates
 │   ├── traefik/
 │   │   ├── traefik.yml               # Traefik static config template (Cloudflare trustedIPs marker)
 │   │   ├── cloudflare-ips.txt        # Cloudflare edge CIDRs, spliced into traefik.yml at install time
-│   │   ├── middleware.yml            # Shared security headers + rate limiting
+│   │   ├── middleware.yml            # Shared middleware definitions, including security headers
 │   │   ├── tls.yml                   # TLS policy: TLS 1.3 only, ML-KEM hybrid, optional strict SNI
 │   │   └── site.yml.template         # Per-site dynamic config (HTTPS backend; CA-verified via sync-traefik-backend-ca.sh; retry middleware)
 │   ├── logrotate.conf.template       # Log rotation template
@@ -343,7 +362,7 @@ dockerHosting/
 │   │   ├── test_remove_site.bats     # Tests for remove-traefik-site.sh
 │   │   ├── test_sync_retry.bats      # Retry middleware: template, rewrites, sync-traefik-retry.sh
 │   │   └── test_install_traefik.bats # Tests for install-traefik.sh
-│   ├── test_syntax.bats              # bash -n syntax check for all 33 scripts
+│   ├── test_syntax.bats              # bash -n syntax check for the scripts
 │   └── test_arg_validation.bats      # Argument validation for key scripts
 └── config/                           # Configuration files
     └── packages.list                 # List of packages to install
@@ -617,13 +636,13 @@ See [docs/compliance.md](docs/compliance.md) for full framework mapping (ISO 270
 - **SSH MFA** — optional TOTP second factor via `libpam-google-authenticator` (ISO A.8.5)
 - **fail2ban** — progressive bans for SSH brute-force (1 h → 2 h → 4 h → 7 days max)
 - **Audit logging** — auditd with 28+ syscall/file rules, immutable ruleset
-- **File integrity monitoring** — AIDE with daily cron check and email alerts
+- **File integrity monitoring** — AIDE with a daily cron check, logged to `/var/log/aide/`. Review the log regularly; alerting is under review (G14)
 - **Automated security updates** — unattended-upgrades (daily, no auto-reboot)
 - **Docker daemon hardening** — `icc=false`, seccomp, optional userns-remap, log limits
 - **Traefik container hardening** — `--cap-drop ALL`, `--cap-add NET_BIND_SERVICE`, `--security-opt no-new-privileges:true`
-- **Container image scanning** — Trivy (`scripts/scan-image.sh`); blocks on CRITICAL CVEs
-- **Per-site isolation** — dedicated user, bridge network, and sudoers file per site
-- **Compose hardening** — deployed site containers should include `cap_drop: [ALL]` and `security_opt: [no-new-privileges:true]`; use `scripts/harden-compose.sh <deploy-dir>` to generate a `docker-compose.override.yml` automatically
+- **Container image scanning** — run `scripts/scan-image.sh <image>` before you deploy an image; it exits non-zero on CRITICAL CVEs. Our own images are also scanned when they are built. Checks at deployment are under review (G11)
+- **Per-site separation** — dedicated `nologin` user, bridge network, and sudoers file per site. Least privilege is not fully met and is under review (G13). Host only sites that trust each other on one server
+- **Compose hardening** — set `cap_drop: [ALL]` and `security_opt: [no-new-privileges:true]` in each project's own compose file. `scripts/harden-compose.sh <deploy-dir>` can generate a starting point. See G15
 - **GRUB bootloader password** — optional; prevents single-user-mode bypass (CIS 1.4)
 - **Secure secret handling** — `.env` files mode 600; dashboard credentials root-only
 
@@ -640,8 +659,8 @@ See [docs/compliance.md](docs/compliance.md) for full framework mapping (ISO 270
 
 ### Email Notifications
 - Lightweight SMTP relay using msmtp
-- System alerts and security notifications
-- Cron job output delivery
+- Delivery of mail sent to root: cron job output, and errors from unattended-upgrades
+- For fail2ban and AIDE, see [gaps.md](docs/compliance/gaps.md) G14
 - Configurable smarthost (Gmail, SendGrid, etc.)
 - Secure credential storage
 
@@ -666,14 +685,15 @@ CI (GitHub Actions)
   └► gs://<bucket>/[<prefix>/]artifacts/<type>-<hash>.tar.gz
 
   promotes channel metadata (including lifecycle_hooks from infra/lifecycle-hooks.json)
-  └► gs://<bucket>/[<prefix>/]channels/prod-latest.json
+  └► gs://<bucket>/[<prefix>/]channels/<channel>.json   (default channel: main-latest)
 
 Server (systemd timer → lib/update-site.sh <deploy-dir>)
-  │  reads prod-latest.json
+  │  reads <channel>.json
   │  compares channel hashes to .env hashes
   │  downloads + decrypts stale artifacts
   │  runs 'update' pre-start lifecycle hooks
-  │  writes to artifact-cache/<name>.tar.gz  (stable bind-mount path)
+  │  writes to artifact-cache/<name>.tar.gz, then copies it into the
+  │  Docker volume <project>_<name>_artifact
   │  docker compose up -d --force-recreate <labeled services>
   └► runs 'update' post-start lifecycle hooks
 
@@ -683,7 +703,9 @@ First deploy (deploy-site.sh → lib/update-site.sh <deploy-dir> --trigger boots
   └► runs 'bootstrap' post-start hooks after stack is started
 ```
 
-### Channel metadata — `prod-latest.json`
+### Channel metadata — `<channel>.json`
+
+The file name comes from `RELEASE_CHANNEL` in the site's `.env` (default `main-latest`, so `main-latest.json`).
 
 ```json
 {
@@ -742,7 +764,7 @@ Each artifact declares its storage backend explicitly:
 
 - **`http` / `https`** — Direct HTTP download
   - `url`: Full HTTPS URL to artifact
-  - No authentication (public URL)
+  - Use this type only for a server that you control, and only over `https`
 
 - **`local`** — Pre-existing local directory
   - `directory`: Absolute filesystem path (e.g., `/mnt/nfs/wordpress-plugins`)
@@ -759,6 +781,8 @@ Each artifact can opt out of signing and/or encryption:
 
 Default: both `true` if not specified. These flags do not apply to `type: local` artifacts (which are not downloaded or verified).
 
+> Restrict write access to the artifact bucket to the CI pipeline, and monitor it. Artifact verification is not fully met and is under review ([gaps.md](docs/compliance/gaps.md) G12).
+
 #### Signing keys (post-quantum migration)
 
 The signing public key file (`<deploy-dir>/secrets/artifact_signing_public_key.pem`) may hold several PEM public keys, one after another. `lib/decrypt.sh` checks **every** key in the file, and each must have a valid signature in the bundle:
@@ -769,7 +793,7 @@ The signing public key file (`<deploy-dir>/secrets/artifact_signing_public_key.p
 | ECDSA P-384 / SHA-384 | `signature.ecdsa-p384.sig` | `manifest.json` | Target (paired with ML-DSA) |
 | RSA / SHA-256 | `signature.sig` | `payload.enc` | Deprecated — warns |
 
-Requiring every configured key means that once a host has the ML-DSA key, an artifact without an ML-DSA signature is refused: nothing can downgrade it. ML-DSA needs OpenSSL 3.5 or later, which Debian 13 ships.
+Every configured key must verify when an artifact is checked. ML-DSA needs OpenSSL 3.5 or later, which Debian 13 ships. For the state of this control, see G12 in [gaps.md](docs/compliance/gaps.md).
 
 Upgrading a running host in place:
 
@@ -824,15 +848,14 @@ matching `artifact:` label and restarts exactly those services — nothing more.
 
 ```
 artifact-cache/
-├── frontend.tar.gz          ← stable path — Docker bind-mounts this
-├── wordpress.tar.gz         ← stable path — Docker bind-mounts this
+├── frontend.tar.gz          ← stable path, copied into a Docker volume
+├── wordpress.tar.gz         ← stable path, copied into a Docker volume
 ├── plugins -> /mnt/nfs/wordpress-plugins  ← symlink for local artifacts
 ├── frontend-<hash>.tar.gz   ← content-addressed cache (last 3 kept)
 └── wordpress-<hash>.tar.gz
 ```
 
-For `type: gcs` and `type: http` artifacts, stable paths are written atomically (`cp` + `mv`) so Docker never races with an in-progress download. For `type: local` artifacts, a symlink is created pointing to the pre-existing directory on the filesystem.
-in-progress download and mistakenly creates a directory at that path.
+For `type: gcs` and `type: http` artifacts, stable paths are written atomically (`cp` + `mv`), then `lib/update-site.sh` copies the file into the named volume `<project>_<name>_artifact` as `artifact.tar.gz`, which the service mounts. An artifact with a `target_dir` is extracted to that directory instead. For `type: local` artifacts, a symlink is created pointing to the pre-existing directory on the filesystem.
 
 ### Shared-bucket prefix (`GCS_PREFIX`)
 
@@ -875,7 +898,28 @@ Options:
   --skip-artifact-download      Use cached artifacts; skip GCS (--force to restart)
   --force                       Force-recreate all containers even if up to date
   --dry-run                     Check staleness and report but make no changes
+  --always-run-hooks            Run the hooks for the trigger even when nothing is stale
 ```
+
+#### Compose overlay markers
+
+The updater builds the list of compose files itself and exports it as `COMPOSE_FILE`, which takes
+priority over any `COMPOSE_FILE` in `.env`. It always loads `docker-compose.yml`, and adds an overlay
+only when its marker file exists under `<deploy-dir>/secrets/`:
+
+| Marker file | Overlay loaded |
+|---|---|
+| `mariadb-replica-enabled` | `docker-compose.replicas.yml` |
+| `wireguard-enabled` | `docker-compose.wireguard.yml` |
+| `dr-source-enabled` | `docker-compose.dr-source.yml` |
+| `vault-kms-enabled` | `docker-compose.vault-kms.yml` |
+| `vault-openbao` | `docker-compose.openbao.yml` |
+| `apisix-enabled` | `docker-compose.apisix.yml` (delete the marker if the site no longer has this file) |
+| `devhost-enabled` | `docker-compose.dev.yml` and `docker-compose.devhost-inner.yml`, where present |
+
+> **Warning:** if a marker is missing, the next update recreates the services without that overlay. For
+> `vault-openbao` and `vault-kms-enabled` this starts the secret store on the wrong image, data volume or
+> seal. Back up the markers with the rest of `secrets/`.
 
 #### Blue/green mode (opt-in)
 
@@ -906,6 +950,8 @@ absent, nothing above applies and the updater behaves exactly as before. Code:
 `lib/update-site-bluegreen.sh`; tests: `tests/test_blue_green.bats`.
 
 #### Kong to APISIX switch (automatic)
+
+> This section applies only to a site that still has a Kong service to switch from.
 
 Kong and APISIX run side by side, each on its own loopback port per site (`KONG_HTTPS_PORT`,
 `APISIX_HTTPS_PORT`; `deploy-site.sh` gives every site its own pair and counts every site's Kong and
@@ -972,7 +1018,7 @@ the infra artifact and is therefore updated atomically with the rest of the infr
 | Field | Values | Meaning |
 |-------|--------|---------|
 | `script` | path relative to `DEPLOY_DIR` | must exist inside the extracted infra artifact |
-| `trigger` | `bootstrap` \| `update` | `bootstrap` = first deploy only; `update` = every timer cycle |
+| `trigger` | `bootstrap` \| `update` | `bootstrap` = first deploy only; `update` = each timer run that finds a stale artifact, plus once a day from the `<site>-maintenance` timer |
 | `phase` | `pre-start` \| `post-start` | before or after `docker compose up` |
 | `description` | string (optional) | written to the update log |
 
@@ -986,7 +1032,7 @@ docker compose up
 bootstrap/post-start hooks  ← run after stack is up
 ```
 
-**Execution order for `update` trigger** (every systemd timer cycle):
+**Execution order for `update` trigger** (when an artifact is stale; if nothing is stale, the 15-minute timer exits without running hooks, and the daily maintenance timer runs the hooks only):
 
 ```
 download + decrypt stale artifacts
@@ -1135,7 +1181,7 @@ Common issues:
 - **Permission errors**: Key files should be readable by root (the script runs as root)
 - **Keys not provided**: If artifacts are encrypted/signed, both keys are required
 
-The script copies these keys to `${DEPLOY_DIR}/infra/secrets/` during deployment. Subsequent updates read from that location.
+The script copies these keys to `${DEPLOY_DIR}/secrets/` during deployment. Subsequent updates read from that location.
 
 ### Artifact update fails / container not starting
 
@@ -1170,17 +1216,21 @@ journal for the hook name and error:
 journalctl -fu <site>-updater.service | grep -A5 "Hook\|FATAL"
 ```
 
-To skip hooks for an emergency restart (e.g. a broken hook blocking updates), run the
-updater directly with the hook script temporarily renamed or made non-executable:
+The updater has no option to skip a hook. Renaming the script or removing its execute permission does
+not help: the updater runs hooks with `bash`, whatever their permissions, and `--force` first extracts the
+infra artifact again, which puts the original file back.
+
+Fix the hook in the site repo and release a new infra artifact, or point the channel back at the last good
+one. Once the cause is fixed on the host, run the update again with `--force`, because a plain run can
+report that everything is up to date:
 
 ```bash
-chmod -x /opt/apps/<site>/infra/bootstrap/<hook>.sh
 sudo /opt/dockerHosting/lib/update-site.sh /opt/apps/<site> --force
-chmod +x /opt/apps/<site>/infra/bootstrap/<hook>.sh
 ```
 
-Note: hook scripts are overwritten on the next infra artifact extraction, so any manual
-permission change is ephemeral — fix the hook script in the site repo instead.
+If you must start containers before that, run `docker compose` yourself with **every** compose file the
+site uses (see [Compose overlay markers](#compose-overlay-markers)). Leaving one out recreates services
+without that overlay.
 
 ### AIDE File Integrity Monitoring
 
@@ -1670,39 +1720,6 @@ make test-args         # argument validation
 make test-traefik      # Traefik script tests
 make test-lib          # lib/ script tests
 make test-migrate-fstab # fstab UUID migration tests
-**BATS Test Suites:**
-
-| Test file | What it covers |
-|-----------|---------------|
-| `tests/test_syntax.bats` | `bash -n` parse check for all scripts |
-| `tests/test_arg_validation.bats` | Scripts exit non-zero + print usage when required args missing |
-| `tests/traefik/test_add_site.bats` | 28 tests: validation, config generation, site naming, SSL cert logic |
-| `tests/traefik/test_remove_site.bats` | 13 tests: removal, site listing, domain-to-name conversion |
-| `tests/traefik/test_install_traefik.bats` | 53 tests: nginx detection, migration, config writing, Cloudflare trustedIPs rendering, deploy-drift reinstall |
-| `tests/lib/test_decrypt.bats` | Artifact decryption and signature verification |
-| `tests/lib/test_gcs.bats` | GCS OAuth2 and download helpers |
-| `tests/test_compose_overlays.bats` | `lib/update-site.sh` compose overlay selection (run by `make test-lib` with `tests/lib/`) |
-| `tests/test_blue_green.bats` | `lib/update-site.sh` blue/green mode: labelled services never recreated in place, switch-over call, dry-run, failure (run by `make test-lib`) |
-| `tests/test_lifecycle_hooks.bats` | Lifecycle hook parsing and execution |
-| `tests/test_migrate_fstab_to_uuid.bats` | fstab UUID migration: safety checks, swapped-disk boot, layout kept, backup, `findmnt --verify`, dry run (`make test-migrate-fstab`) |
-| `tests/test_pam_policy.bats` | PAM password policy configuration |
-| `tests/test_yaml.bats` | YAML syntax validation for templates |
-| `tests/security/*.bats` | 11 security hardening script test suites |
-| `tests/test_*.bats` | 16 additional infrastructure and deployment tests |
-
-**Total:** ~1,200+ test cases across 39 scripts (95% coverage)
-
-**Code Quality Checks:**
-
-| Check | Tool | What it enforces |
-|-------|------|------------------|
-| Formatting | `shfmt` | Consistent indentation (4 spaces), case indentation, space redirects |
-| Style | `bashate` | PEP8-style bash conventions, line length, naming |
-| Security | `shellharden` | Proper quoting, safe variable expansion, common pitfalls |
-| Complexity | Custom | Functions ≤30 lines, max nesting depth 3 |
-| Dead code | Custom | Detects unused functions |
-| Documentation | Custom | Functions >10 lines must have comments |
-| Permissions | Custom | All `.sh` files must be executable
 make test-security     # Security anti-patterns (shellharden)
 make test-complexity   # Function length & nesting depth
 make test-unused       # Detect unused functions
@@ -1715,33 +1732,42 @@ make coverage         # Generate coverage report
 make check-deps       # Verify all tools installed
 ```
 
-### Test coverage
+**BATS Test Suites:**
 
 | Test file | What it covers |
-|--
+|-----------|---------------|
+| `tests/test_syntax.bats` | `bash -n` parse check for all scripts |
+| `tests/test_arg_validation.bats` | Scripts exit non-zero + print usage when required args missing |
+| `tests/traefik/test_add_site.bats` | Validation, config generation, site naming, SSL cert logic |
+| `tests/traefik/test_remove_site.bats` | Removal, site listing, domain-to-name conversion |
+| `tests/traefik/test_install_traefik.bats` | nginx detection, migration, config writing, Cloudflare trustedIPs rendering, deploy-drift reinstall |
+| `tests/traefik/test_sync_backend_ca.bats`, `test_sync_retry.bats`, `test_update_port.bats` | Backend CA, retry middleware and port helpers |
+| `tests/lib/test_decrypt.bats` | Artifact decryption and signature verification |
+| `tests/lib/test_gcs.bats` | GCS OAuth2 and download helpers |
+| `tests/test_compose_overlays.bats` | `lib/update-site.sh` compose overlay selection (run by `make test-lib` with `tests/lib/`) |
+| `tests/test_blue_green.bats` | `lib/update-site.sh` blue/green mode: labelled services never recreated in place, switch-over call, dry-run, failure (run by `make test-lib`) |
+| `tests/test_lifecycle_hooks.bats` | Lifecycle hook parsing and execution |
+| `tests/test_migrate_fstab_to_uuid.bats` | fstab UUID migration: safety checks, swapped-disk boot, layout kept, backup, `findmnt --verify`, dry run (`make test-migrate-fstab`) |
+| `tests/test_pam_policy.bats` | PAM password policy configuration |
+| `tests/test_yaml.bats` | YAML syntax validation for templates |
+| `tests/security/*.bats` | Security hardening scripts |
+| other `tests/test_*.bats` | Infrastructure and deployment scripts |
 
-### Pre-commit hooks
+**Total:** 973 test cases at `26b04e8`. Count them with `grep -rh '^@test' tests | wc -l`. For coverage, run `make coverage`.
 
-A git pre-commit hook automatically runs quality checks before each commit:
-- shellcheck linting
-- Syntax validation
-- Format checking (if shfmt installed)
-- Style checking (if bashate installed)
+**Code Quality Checks:**
 
-To bypass the hook temporarily:
-```bash
-git commit --no-verify
-```
+| Check | Tool | What it enforces |
+|-------|------|------------------|
+| Formatting | `shfmt` | Consistent indentation (4 spaces), case indentation, space redirects |
+| Style | `bashate` | PEP8-style bash conventions, line length, naming |
+| Security | `shellharden` | Proper quoting, safe variable expansion, common pitfalls |
+| Complexity | Custom | Functions ≤30 lines, max nesting depth 3 |
+| Dead code | Custom | Detects unused functions |
+| Documentation | Custom | Functions >10 lines must have comments |
+| Permissions | Custom | All `.sh` files must be executable |
 
-To install the hook on a fresh clone:
-```bash
-chmod +x .git/hooks/pre-commit
-```---------|---------------|
-| `tests/test_syntax.bats` | `bash -n` parse check for all 33 shell scripts |
-| `tests/test_arg_validation.bats` | Scripts exit non-zero + print usage when required args are missing |
-| `tests/traefik/test_add_site.bats` | 28 tests: validation, config generation, site naming, SSL cert logic, Traefik running check |
-| `tests/traefik/test_remove_site.bats` | 13 tests: removal, site listing, domain-to-name conversion |
-| `tests/traefik/test_install_traefik.bats` | 53 tests: nginx detection, migration helpers, config writing, docker invocations, prompt flags, Cloudflare trustedIPs rendering, deploy-drift reinstall |
+Run `make install-hooks` once per clone to turn on the pre-commit and pre-push checks (see [Activate the tracked git hooks](#activate-the-tracked-git-hooks-one-time-per-clone)).
 
 ### Adding tests for new scripts
 

@@ -1,5 +1,7 @@
 # Security Compliance Posture
 
+> **Audit note, 2026-12-23.** The scores on this page date from 2026-05-03 and have not been recalculated. All of them are **to be re-scored**, because some controls that they count are not fully met. Those are under review as G2, G5 and G10 to G15 in [gaps.md](compliance/gaps.md). See also [Changes the scores do not cover](#changes-the-scores-do-not-cover) below.
+
 Proactive posture tracking for dockerHosting against major compliance frameworks. Not a certification programme — intended as internal best-practice evidence and auditor-ready documentation.
 
 All assessments cover **technical controls only**. Organisational policies, risk registers, personnel controls, incident reporting procedures, and audit evidence collection are outside the scope of infrastructure scripts and must be addressed by the deploying organisation.
@@ -21,13 +23,13 @@ Internet
   ↓  Container — AppArmor, seccomp, userns-remap, icc=false
 ```
 
-The origin host IP is never directly internet-exposed for web traffic. The effective internet-facing boundary is the Cloudflare + Edge Firewall + ModSecurity stack, none of which is managed by these scripts.
+The Cloudflare, Edge Firewall and ModSecurity layers are assumed, not built or checked by these scripts. Confirm them for each deployment. `userns-remap` is optional.
 
 ### Administrative Access
 
-SSH is not internet-exposed. All administrative access is behind site VPN or dedicated SSH bastion hosts, with MFA enforced at the access layer. Direct SSH from the internet is not possible by network topology.
+Administrative access is assumed to go through a site VPN or dedicated SSH bastion hosts, with MFA enforced there and SSH hidden from the internet by the Edge Firewall. These layers are external to the scripts. Confirm them for each deployment.
 
-CI/CD pipelines use a read-only service account. Deployable artefacts are signed and encrypted; the host validates the package signature before use.
+CI/CD pipelines are meant to use a read-only service account on the host side. CI signs and encrypts the deployable artefacts. Verification on the host is not fully met and is under review ([gaps.md](compliance/gaps.md) G12). Restrict write access to the artifact bucket to the CI pipeline.
 
 ### Host Model
 
@@ -75,6 +77,8 @@ Coverage is expressed as a range: **known ~ assumed**.
 
 These are estimates against **technical controls only** and do not represent certification readiness. See the [Reference Comparison](#reference-comparison) section below for context against a default Debian install and a typical manually-hardened server.
 
+All scores below are to be re-scored (see the note at the top of this page).
+
 | Framework | Known ~ Assumed | Document |
 |---|---|---|
 | ISO 27001:2022 — Annex A.8 Technological | ~82% ~ ~88% | [iso27001.md](compliance/iso27001.md) |
@@ -88,6 +92,23 @@ These are estimates against **technical controls only** and do not represent cer
 | SOC 2 — Trust Service Criteria (CC6, CC7, CC8, Availability) | ~72% ~ ~80% | [soc2.md](compliance/soc2.md) |
 | UK NCSC Cloud Security Principles (14 principles) | ~75% ~ ~82% | [ncsc-cloud-principles.md](compliance/ncsc-cloud-principles.md) |
 | GDPR / UK GDPR — Article 32 Technical Measures | ~78% ~ ~85% | [gdpr-article32.md](compliance/gdpr-article32.md) |
+
+### Changes the scores do not cover
+
+The assessment was made at `5782940` and `0a91319` (2026-05-03). Some pages were edited on 2026-12-08 (`b34159e`, `0d3af84`) for the TLS and SSH changes only. The scores do not cover any commit after 2026-05-03 up to `26b04e8`. The ones most likely to change a score are:
+
+| Commit | Date | Change |
+|---|---|---|
+| `473e614` | 2026-05-05 | Lifecycle hooks |
+| `1dcf6be` | 2026-05-06 | Structured channel metadata |
+| `a5cc1f5`, `63ea066` | 2026-05-15 | Optional observability agents and the host report |
+| `c6fc28b` | 2026-06-12 | Firewall rules |
+| `0faa495` | 2026-09-19 | Cloudflare trusted IPs in Traefik (closes C4) |
+| `6cc81ca`, `d471f65` | 2026-10-07, 2026-12-20 | MariaDB slow-log forwarding and rotation |
+| `a490db4`, `3f98f63` | 2026-11-29 | Docker daemon settings merged; firewall, update and AIDE settings |
+| `a2f87e8`, `00ad5c1` | 2026-11-30 | AIDE configuration and database build |
+| `b34159e`, `0d3af84`, `9a82284`, `75d284e` | 2026-12-08 | TLS 1.3 only, post-quantum key exchange, ML-DSA and ECDSA artifact signatures, AIDE SHA-512 |
+| `830599c` | 2026-12-22 | Gateway recreated alone and last |
 
 ---
 
@@ -106,7 +127,7 @@ A freshly installed server with no post-install hardening. UFW is inactive. SSH 
 What a security-conscious administrator commonly applies manually: UFW enabled with basic inbound rules, SSH key-only and no root login, basic PAM lockout, fail2ban, chrony NTP, Docker with a few common flags. This represents reasonable awareness but not systematic framework-driven coverage — no comprehensive auditd ruleset, no per-container isolation policy, no kernel sysctl hardening beyond common knowledge, no AppArmor on containers.
 
 **dockerHosting Full Baseline**
-All scripts in `setup.sh` run in full, including optional controls (AppArmor, USB hardening, GRUB). External controls (Cloudflare, ModSecurity, VPN/bastion) are **not** counted here — this column reflects only what the scripts configure on the host. Open infrastructure gaps (G1 Docker egress, G2 Traefik 8080) are reflected in the numbers.
+All scripts in `setup.sh` run in full, including optional controls (AppArmor, USB hardening, GRUB). External controls (Cloudflare, ModSecurity, VPN/bastion) are **not** counted here — this column reflects only what the scripts configure on the host. Open infrastructure gaps G1 and G2 are reflected in the numbers; G10 to G15 are not, so the numbers are to be re-scored.
 
 ### Coverage by Reference Point
 
@@ -124,7 +145,7 @@ All scripts in `setup.sh` run in full, including optional controls (AppArmor, US
 | NCSC Cloud Principles | ~10% | ~42% | ~75% ~ ~82% |
 | GDPR Art 32 Tech Measures | ~15% | ~48% | ~78% ~ ~85% |
 
-The gap between Default Debian and Typical Hardened is primarily SSH hardening, basic PAM, and UFW. The gap between Typical Hardened and dockerHosting is systematic coverage: comprehensive auditd rules (28+), per-site user isolation, Docker daemon hardening, kernel sysctl policy, AIDE FIM, AppArmor on all containers, automatic security updates, and USB/boot hardening. When external controls are added on top of dockerHosting, the effective posture increases further still.
+The gap between Default Debian and Typical Hardened is primarily SSH hardening, basic PAM, and UFW. The gap between Typical Hardened and dockerHosting is systematic coverage: comprehensive auditd rules (28+), a system user per site, Docker daemon hardening, kernel sysctl policy, AIDE FIM, AppArmor on all containers, automatic security updates, and USB/boot hardening. When external controls are added on top of dockerHosting, the effective posture increases further still.
 
 ### What a Technical Assessor Would Find
 
@@ -138,11 +159,12 @@ For a host running the full dockerHosting baseline, a configuration review or au
 | PAM policy audit | Pass — 14-char minimum, complexity, 5-password history, pam_faillock lockout |
 | Firewall policy review | Pass for host-level rules; Docker container egress flagged as open (G1) |
 | AppArmor status | Pass — docker-default profile enforced on all containers |
-| Audit log review | Pass — 28+ rules, immutable ruleset, remote shipping via NewRelic |
+| Audit log review | Partial — 28+ rules and an immutable ruleset; off-host logging is under review (G10) |
 | Kernel hardening (sysctl) | Pass — ASLR, SYN cookies, ptrace restriction, BPF, dmesg |
-| MFA check | Pass — enforced at VPN/bastion access boundary; host TOTP available as optional additional layer |
+| MFA check | Depends on the external VPN/bastion; host TOTP available as an optional layer |
 | NTP synchronisation | Pass — chrony with ≥2 agreeing sources |
-| Container image vulnerability scan | Pass — Trivy blocks CRITICAL CVEs at deploy |
+| Container image vulnerability scan | Partial — our own images are scanned when they are built; checks at deployment are under review (G11) |
+| Docker access review | Under review (G13) |
 
 ---
 
@@ -154,4 +176,4 @@ Open technical gaps, risk ratings, priorities, and deferral rationale are mainta
 
 ---
 
-*Last updated: 2026-05-04*
+*Last full review: 2026-05-03. Claims corrected: 2026-12-23.*
