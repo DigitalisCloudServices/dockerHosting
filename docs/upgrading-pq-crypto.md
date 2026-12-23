@@ -74,7 +74,7 @@ Let's Encrypt certificates issued by Traefik's ACME resolver: set `keyType: EC25
    cat ecdsa-p384.pub ml-dsa-87.pub | sudo tee -a /opt/apps/<site>/secrets/artifact_signing_public_key.pem
    ```
 
-   From then on every key in the file must verify, so a bundle without the new signatures is refused.
+   From then on every key in the file must verify when a bundle is checked. For the state of artifact verification, see G12 in [compliance/gaps.md](compliance/gaps.md).
 3. Keep signing with RSA as well until the wider ecosystem is ready: every host has the new keys, and every container image that verifies bundles itself runs a verifier that checks the new signatures (the dockerBuildfiles api and wordpress images gained one in December 2026; older images only read the first, RSA, key). Then remove the RSA key from the signer and from each host's file. Keep the RSA key first in the file until then.
 
 Artifact format v1 (AES-256-CBC) still decrypts but warns. Rebuild as v2 (AES-256-GCM).

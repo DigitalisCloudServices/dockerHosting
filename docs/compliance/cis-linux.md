@@ -1,5 +1,7 @@
 # CIS Benchmark — Debian Linux (Level 1 & Level 2)
 
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+
 ## Overview
 
 The CIS Benchmarks are prescriptive hardening guidelines published by the Center for Internet Security. The Debian Linux benchmark provides two profiles:
@@ -15,7 +17,9 @@ CIS Benchmarks are widely referenced across ISO 27001, PCI DSS, NIST, SOC 2, and
 
 ## Executive Summary
 
-**Level 1: ~85% (known) ~ ~88% (assumed) | Level 2: ~63% (known) ~ ~65% (assumed)**
+**Level 1: ~85% (known) ~ ~88% (assumed) | Level 2: ~63% (known) ~ ~65% (assumed)** — to be re-scored
+
+The scores date from 2026-05-03 and do not take the items under review into account.
 
 The narrow range reflects that most CIS Linux controls are host OS configuration verifiable by these scripts. The gap between known and assumed is primarily container egress (Section 3) — uncontrolled at host level but assumed mitigated by platform/network-level controls pending deployment validation.
 
@@ -60,7 +64,7 @@ All CIS Debian controls addressable via OS-level scripts:
 |---|---|---|
 | DDoS + web-layer attack mitigation | Cloudflare | Section 3 (Network) — supplements UFW |
 | Application-layer WAF | ModSecurity (DMZ) | Section 3 (Network) — web application controls |
-| Remote log storage | NewRelic | Section 4 (Logging) — off-host log retention |
+| Remote log storage | Under review (G10) | Section 4 (Logging) — off-host log retention |
 | MFA at access boundary | VPN / SSH bastion | Section 5 (Access) — MFA before SSH is reachable |
 | Block device encryption | VM hypervisor | Section 1 (OS setup) — encryption at rest |
 
@@ -109,10 +113,10 @@ All CIS Debian controls addressable via OS-level scripts:
 | auditd configuration | ✓ | 28+ rules covering auth, privilege escalation, filesystem, network, Docker — `setup-audit.sh` |
 | Immutable audit rules | ✓ | `-e 2` flag; requires reboot to modify |
 | Log rotation | ✓ | logrotate with defined retention — `setup-logrotate.sh` |
-| Remote log shipping | ✓ | NewRelic infrastructure agent — off-host, tamper-evident from host perspective |
+| Remote log shipping | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
 | Real-time file integrity monitoring | ~ | AIDE is daily batch; real-time FIM absent — see [gaps.md](gaps.md) |
 
-**Estimated Section 4 coverage: ~92%**
+**Estimated Section 4 coverage: ~92%** (to be re-scored)
 
 #### Section 5 — Access, Authentication, and Authorisation
 
@@ -122,19 +126,19 @@ All CIS Debian controls addressable via OS-level scripts:
 | PAM password policy | ✓ | 14-char minimum, complexity, 5-password history, lockout — `setup-pam-policy.sh` |
 | Account lockout | ✓ | pam_faillock: 5 attempts → 15-min ban |
 | SSH brute-force prevention | ✓ | fail2ban with progressive bans — `setup-fail2ban-enhanced.sh` |
-| Least-privilege sudo | ✓ | No docker group; per-command sudoers allow-list — `setup-docker-permissions.sh` |
+| Least-privilege sudo | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
 | MFA | ✓ (at access layer) | MFA enforced at VPN/bastion before SSH is reachable; host TOTP available as optional defence-in-depth |
 
-**Estimated Section 5 coverage: ~90%**
+**Estimated Section 5 coverage: ~90%** (to be re-scored)
 
 #### Section 6 — System Maintenance
 
 | Area | Coverage | Implementation |
 |---|---|---|
 | Security patches | ✓ | `unattended-upgrades` applies security patches daily |
-| Container image patching | ✓ | Trivy blocks deployment on CRITICAL CVEs; blue/green CI/CD pipeline |
+| Container image patching | ~ | Our own images are scanned when they are built and rebuilt when a base image has changed; see [gaps.md](gaps.md) G11 |
 
-**Estimated Section 6 coverage: ~78%** (patching solid; automated rebuild and evidence collection are the gaps)
+**Estimated Section 6 coverage: ~78%** (to be re-scored)
 
 ---
 
@@ -157,13 +161,12 @@ All CIS Debian controls addressable via OS-level scripts:
 |---|---|---|
 | Perimeter network filtering | Cloudflare + Edge FW + ModSecurity | Three layers before UFW; significantly exceeds the benchmark's network security intent |
 | MFA for privileged access | VPN / SSH bastion | The benchmark's access control intent is met at the network boundary before SSH |
-| Log aggregation and remote retention | NewRelic | Off-host log storage with infrastructure alerting |
 
 ### Architectural Exceptions
 
 | Control | Position |
 |---|---|
-| Host anti-malware (AV) | Not applicable to a container-only host — see [iso27001.md](iso27001.md) for the full position. The CIS Benchmark's malware protection intent is met by: Trivy image scanning, AppArmor MAC, automatic OS updates, and perimeter WAF filtering. |
+| Host anti-malware (AV) | Not applicable to a container-only host — see [iso27001.md](iso27001.md) for the full position. The CIS Benchmark's malware protection intent is met by: Trivy scanning of our own images, AppArmor MAC, automatic OS updates, and perimeter WAF filtering. |
 | Server-level backup | Servers are stateless cattle. No persistent application state at the OS layer. The CIS maintenance intent is met by IaC rebuild capability. |
 
 ### Optional Controls
@@ -178,7 +181,7 @@ All CIS Debian controls addressable via OS-level scripts:
 
 ## Why Excluded Today
 
-CIS Benchmarks are hardening references rather than certification frameworks. Level 1 coverage at ~88% represents a well-hardened operational baseline. The remaining Level 1 gaps are either:
+CIS Benchmarks are hardening references rather than certification frameworks. The remaining Level 1 gaps are the items under review (G10, G13), and:
 
 - **Planned remediation**: Docker container egress at host level (G1, tracked in gaps.md); platform/network-level controls assumed in place but require deployment-specific validation
 - **Operational process**: Evidence collection for patch compliance (tooling exists; scheduling and retaining outputs is an operational activity)
@@ -189,4 +192,4 @@ Open technical gaps are tracked in [gaps.md](gaps.md).
 
 ---
 
-*Last updated: 2026-05-03*
+*Last full review: 2026-05-03. Claims corrected: 2026-12-23.*

@@ -27,7 +27,7 @@ All component versions are **resolved at install time** from the distribution pa
 | docker-buildx-plugin | Latest stable | download.docker.com | Apache-2.0 |
 | docker-compose-plugin | Latest stable | download.docker.com | Apache-2.0 |
 
-Docker is installed from Docker Inc.'s official APT repository, not the Debian package. The daemon is hardened post-install by `harden-docker.sh` (userns-remap, icc=false, no-new-privileges, log-driver json-file with size limits).
+Docker is installed from Docker Inc.'s official APT repository, not the Debian package. The daemon is hardened post-install by `harden-docker.sh` (icc=false, userland-proxy off, live-restore, log-driver json-file with size limits). `userns-remap` is optional.
 
 ---
 
@@ -37,7 +37,22 @@ Docker is installed from Docker Inc.'s official APT repository, not the Debian p
 |---|---|---|---|
 | Traefik | **v3.6** (pinned) | traefik Docker Hub image | MIT |
 
-Traefik runs as a Docker container managed by `install-traefik.sh`. The version is pinned via the `TRAEFIK_VERSION` environment variable (default `v3.6`). Middleware applied globally: HSTS (1 year, includeSubdomains, preload), X-Frame-Options deny, X-Content-Type-Options nosniff, rate limiting (10 rps average, burst 20).
+Traefik runs as a Docker container managed by `install-traefik.sh`. The version is pinned via the `TRAEFIK_VERSION` environment variable (default `v3.6`). Each site route uses the `security-headers` middleware (HSTS 1 year, includeSubdomains, preload; X-Frame-Options deny; X-Content-Type-Options nosniff) and a retry middleware.
+
+---
+
+### Observability Agents (optional)
+
+Installed only when an operator chooses a provider (`install-observability.sh`).
+
+| Component | Version | Source | License |
+|---|---|---|---|
+| newrelic/infrastructure-bundle | **3.4.0** (pinned) | Docker Hub image | Confirm with the vendor |
+| fluent/fluent-bit | **4.0.14** (pinned) | Docker Hub image | Apache-2.0 |
+| otel/opentelemetry-collector-contrib | **0.152.0** (pinned) | Docker Hub image | Apache-2.0 |
+| ipset | Distribution | Debian apt | GPL-2.0 |
+
+Fluent Bit forwards the MariaDB slow query log for sites set up with `setup-slowlog-forwarding.sh`.
 
 ---
 
@@ -57,11 +72,13 @@ Traefik runs as a Docker container managed by `install-traefik.sh`. The version 
 | apparmor-profiles-extra | Distribution | Debian apt | GPL-2.0 |
 | libpam-pwquality | Distribution | Debian apt | GPL-2.0 / LGPL-2.1 |
 | libpam-google-authenticator | Distribution | Debian apt | Apache-2.0 |
-| trivy | Distribution | aquasec/trivy APT repo | Apache-2.0 |
+| trivy | Latest at install | aquasec/trivy APT repo; installed on first use of `scan-image.sh` | Apache-2.0 |
+| cosign | Latest at install | sigstore/cosign GitHub release; installed on first use of `scan-image.sh --verify-signature` | Apache-2.0 |
+| gitleaks | Latest at install | gitleaks GitHub release; only where `setup-secret-scan.sh` is run | MIT |
 | openssl | Distribution | Debian apt | Apache-2.0 |
 | certbot | Distribution | Debian apt | Apache-2.0 |
 
-Trivy is used by `scan-image.sh` to block deployment of container images with CRITICAL-severity CVEs. AIDE is initialised by `setup-aide.sh` and provides file integrity monitoring against a baseline snapshot taken at setup time. AppArmor enforces the `docker-default` profile on all containers. auditd is configured with 28+ rules covering privileged commands, file access, and authentication events.
+Trivy is not part of the baseline install. `scan-image.sh` exits non-zero on CRITICAL CVEs; `run-report.sh` runs it for the report. AIDE is initialised by `setup-aide.sh` and provides file integrity monitoring against a baseline snapshot taken at setup time. AppArmor enforces the `docker-default` profile on all containers. auditd is configured with 28+ rules covering privileged commands, file access, and authentication events.
 
 ---
 
@@ -83,6 +100,8 @@ Trivy is used by `scan-image.sh` to block deployment of container images with CR
 | logrotate | Log rotation | Debian apt | GPL-2.0 |
 | jq | JSON processing | Debian apt | MIT |
 | pwgen | Password generation | Debian apt | GPL-2.0 |
+| whois | Provides `mkpasswd` for the bcrypt dashboard password | Debian apt | GPL-2.0 |
+| python3-cryptography | AES-256-GCM artifact decryption (`lib/decrypt.sh`) | Debian apt | Apache-2.0 / BSD-3-Clause |
 | htop | Process monitoring | Debian apt | GPL-2.0 |
 | iotop | I/O monitoring | Debian apt | GPL-2.0 |
 | lsof | Open file inspection | Debian apt | CDDL-1.0 |
@@ -115,20 +134,21 @@ The following are first-party shell scripts maintained in this repository. They 
 | `scripts/setup-ntp.sh` | Configures chrony with ≥2 sources |
 | `scripts/setup-audit.sh` | Deploys 28+ auditd rules; configures immutable ruleset |
 | `scripts/setup-auto-updates.sh` | Enables unattended-upgrades for security-only patches |
-| `scripts/harden-docker.sh` | Hardens Docker daemon (userns-remap, icc=false, etc.) |
+| `scripts/harden-docker.sh` | Hardens Docker daemon (icc=false, log limits; userns-remap optional) |
 | `scripts/setup-apparmor.sh` | Enables AppArmor; enforces docker-default on containers |
 | `scripts/setup-pam-policy.sh` | PAM: 14-char min, complexity, history, pam_faillock lockout |
 | `scripts/setup-aide.sh` | Initialises AIDE FIM baseline |
 | `scripts/harden-shared-memory.sh` | Mounts /dev/shm noexec,nosuid,nodev |
-| `scripts/setup-fail2ban-enhanced.sh` | Enhanced fail2ban jails (SSH, nginx, traefik) |
+| `scripts/setup-fail2ban-enhanced.sh` | Enhanced fail2ban jail for SSH only |
 | `scripts/setup-email.sh` | Configures msmtp SMTP relay for system alerts |
 | `scripts/harden-bootloader.sh` | Sets GRUB password (optional) |
 | `scripts/harden-usb.sh` | Disables USB mass storage kernel module (optional) |
 | `scripts/harden-ssh.sh` | SSH: key-only, no root, AEAD ciphers, no forwarding |
 | `scripts/setup-ssh-mfa.sh` | Optional TOTP MFA via libpam-google-authenticator |
 | `scripts/setup-logrotate.sh` | Log rotation for Docker container logs |
-| `scripts/scan-image.sh` | Trivy vulnerability scan — blocks CRITICAL CVEs at deploy |
-| `deploy-site.sh` | Interactive site deployment from Git repository |
+| `scripts/scan-image.sh` | Trivy vulnerability scan, run on demand |
+| `deploy-site.sh` | Site deployment from the GCS artifact pipeline |
+| `lib/update-site.sh` | Downloads and applies artifact updates |
 
 ---
 
@@ -142,7 +162,7 @@ The following upstream services are runtime dependencies of a deployed server bu
 | Edge firewall | IP allowlisting upstream of origin | External / network team |
 | ModSecurity WAF | L7 reverse proxy / OWASP ruleset | External / DMZ team |
 | VPN / SSH bastion | Administrative access boundary | External / access team |
-| NewRelic agent | Log shipping, observability | Application / ops team |
+| NewRelic account | Receives metrics, and the MariaDB slow query log where set up | Application / ops team |
 | Docker Hub | Container image registry for Traefik | Docker Inc. |
 | Let's Encrypt / ACME CA | TLS certificate issuance | External CA |
 | Application containers | Site workloads | example-site / dockerBuildfiles |
@@ -151,7 +171,7 @@ The following upstream services are runtime dependencies of a deployed server bu
 
 ## Generating a Live SBOM
 
-To capture exact package versions on a deployed server, run the following. `trivy` is already installed as part of the baseline.
+To capture exact package versions on a deployed server, run the following. `trivy` is not part of the baseline: running `scan-image.sh` once installs it.
 
 **Host OS packages (SPDX format):**
 ```bash
@@ -186,4 +206,4 @@ This document should be updated whenever:
 
 ---
 
-*Last updated: 2026-05-03*
+*Last full review: 2026-05-03. Checked against the scripts at `26b04e8` and corrected on 2026-12-23.*

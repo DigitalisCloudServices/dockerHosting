@@ -105,7 +105,7 @@ Use this prompt with AI to migrate site repository CI workflows to the new struc
 ### When to Use Each Storage Type
 
 - **`type: gcs` with `path`** — Download a tar.gz from GCS (most common, supports signing/encryption)
-- **`type: http` with `url`** — Download a tar.gz from a public URL (for CDN-hosted artifacts)
+- **`type: http` with `url`** — Download a tar.gz from a URL (for CDN-hosted artifacts). Use this type only for a server that you control, and only over `https`
 - **`type: local` with `directory`** — Use a pre-existing local directory (NFS mount, external dependency managed outside the release process)
 
 For `type: local`, the artifact is **not downloaded** — it's expected to already exist on the filesystem. This is useful for:

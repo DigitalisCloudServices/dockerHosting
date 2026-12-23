@@ -1,5 +1,7 @@
 # CIS Benchmark — Docker (v1.6)
 
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+
 ## Overview
 
 The CIS Docker Benchmark v1.6 provides prescriptive security guidance for Docker daemon hardening, container configuration, image hygiene, and container operations. It covers six sections:
@@ -19,12 +21,14 @@ The CIS Docker Benchmark is the primary reference for container-specific securit
 
 ## Executive Summary
 
-**Estimated overall coverage: ~70% (known) ~ ~73% (assumed)**
-**Section breakdown: Host ~92% | Daemon ~82% | Config files ~88% | Images ~55% | Runtime ~60% | Operations ~35%**
+**Estimated overall coverage: ~70% (known) ~ ~73% (assumed)** — to be re-scored
+**Section breakdown: Host ~92% | Daemon ~82% | Config files ~88% | Images ~55% | Runtime ~60% | Operations ~35%** — Host, Images, Runtime and Operations to be re-scored
+
+The scores date from 2026-05-03 and do not take the items under review into account.
 
 The range reflects container egress (Section 2) — uncontrolled at host level but assumed mitigated by platform/network-level controls pending deployment validation. All other sections are determined by host configuration verifiable by these scripts.
 
-Host and daemon hardening are strong. The host benefits from the full four-layer perimeter (Cloudflare → Edge FW → ModSecurity → Host). `cap_drop: [ALL]` is implemented via `harden-compose.sh`, which generates a `docker-compose.override.yml` applied to all deployed services. Read-only root filesystems are available as an optional flag (`--read-only`) and applied where application compatibility permits. Section 6 (operations) requires a container operations programme (SBOM, Notary, image signing) that is beyond the scope of deployment automation scripts.
+Host and daemon hardening are strong. The host benefits from the full four-layer perimeter (Cloudflare → Edge FW → ModSecurity → Host), where the external layers are in place. For deployed sites, set `cap_drop: [ALL]` and `no-new-privileges` in each project's own compose file; `harden-compose.sh` can generate a starting point. Section 6 (operations) requires a container operations programme.
 
 ---
 
@@ -49,7 +53,7 @@ Controls addressable by host OS and Docker daemon configuration:
 | Docker registry hardening | External registry — out of project scope |
 | CI/CD pipeline security | Managed separately; assumed to deliver signed artefacts |
 | Docker Swarm / Kubernetes controls | Single-host Docker Compose deployment model |
-| Image signing infrastructure | Requires a full signing programme (Cosign/DCT); see Architectural Exceptions |
+| Image signing infrastructure | Our own images are signed when they are built; the rest is under review (G11), see Architectural Exceptions |
 
 ---
 
@@ -72,13 +76,13 @@ Controls addressable by host OS and Docker daemon configuration:
 |---|---|---|
 | Separate filesystem partition for Docker | ~ | Dependent on deployment — not enforced by scripts |
 | Hardened OS and kernel parameters | ✓ | ASLR, SYN cookies, ptrace restriction, BPF, dmesg — `harden-kernel.sh` |
-| Docker group does not contain unauthorised users | ✓ | No docker group membership; per-command sudoers — `setup-docker-permissions.sh` |
+| Docker group does not contain unauthorised users | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
 | AppArmor profile enabled | ✓ | docker-default profile on all containers — `setup-apparmor.sh` |
 | SELinux / AppArmor on host | ✓ | AppArmor enabled system-wide |
 | Audit rules for Docker files | ✓ | auditd rules cover Docker socket, daemon.json, container dirs — `setup-audit.sh` |
 | Kernel version is current | ✓ | `unattended-upgrades` — `setup-auto-updates.sh` |
 
-**Section 1: ~92%**
+**Section 1: ~92%** (to be re-scored)
 
 ### Section 2 — Docker Daemon Configuration
 
@@ -88,7 +92,7 @@ Controls addressable by host OS and Docker daemon configuration:
 | Logging driver configured | ✓ | `json-file` with size limits in `daemon.json` |
 | Live restore enabled | ✓ | `live-restore: true` in `daemon.json` |
 | Userland proxy disabled | ✓ | `userland-proxy: false` in `daemon.json` |
-| Default seccomp profile applied | ✓ | `seccomp-profile: default` in `daemon.json` |
+| Default seccomp profile applied | ✓ | Docker's built-in default profile |
 | User namespace remapping | Optional | `userns-remap: default` — see Optional Controls |
 | No insecure registries | ✓ | No `insecure-registries` in `daemon.json` |
 | Container egress filtering | ✗ | Docker bypasses UFW; container outbound unrestricted — see [gaps.md](gaps.md) |
@@ -110,13 +114,13 @@ Controls addressable by host OS and Docker daemon configuration:
 
 | Control | Status | Implementation |
 |---|---|---|
-| Container images scanned for vulnerabilities | ✓ | Trivy blocks deployment on CRITICAL CVEs — `scan-image.sh` |
-| Images pulled only from trusted registries | ✓ | Enforced via CI/CD signed artefact delivery |
+| Container images scanned for vulnerabilities | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Images pulled only from trusted registries | Under review | Each site's compose file names the images. Not fully met; under review — see [gaps.md](gaps.md) G11 |
 | Images not run as root | ~ | Not enforced in compose template; application-dependent |
-| Container image signing | ~ | CI/CD delivers signed artefacts; image-layer Cosign/DCT not enforced — see Architectural Exceptions |
-| SBOM not generated | ✗ | No software bill of materials produced — see [gaps.md](gaps.md) |
+| Container image signing | Under review | Our own images are signed when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| SBOM generated | ~ | Produced for our own images when they are built |
 
-**Section 4: ~55%**
+**Section 4: ~55%** (to be re-scored)
 
 ### Section 5 — Container Runtime
 
@@ -124,29 +128,29 @@ Controls addressable by host OS and Docker daemon configuration:
 |---|---|---|
 | AppArmor profile applied per container | ✓ | docker-default applied to all containers via daemon config |
 | Seccomp profile applied per container | ✓ | Default seccomp profile via daemon config |
-| `no-new-privileges` flag | ✓ | `NoNewPrivileges=true` in systemd service template |
+| `no-new-privileges` flag | Under review | Set it in each project's own compose file. Not fully met; under review — see [gaps.md](gaps.md) G15 |
 | Container does not run as root | ~ | Application-dependent; not enforced in compose template |
 | Sensitive host paths not mounted | ✓ | Not mounted in generated compose templates |
-| Docker socket not mounted in containers | ✓ | Not present in generated compose templates |
-| `cap_drop: [ALL]` in compose template | ✓ | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`; deployed sites: required by convention, `harden-compose.sh` generates an override automatically |
+| Docker socket not mounted in containers | ~ | Not mounted by the generated compose templates for sites. Review what each project and optional agent mounts |
+| `cap_drop: [ALL]` in compose template | Under review | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`. Deployed sites: set it in each project's own compose file. Not fully met; under review — see [gaps.md](gaps.md) G15 |
 | Read-only root filesystem | Optional | Not default; see Optional Controls |
 | Memory and CPU limits | Optional | Application-dependent; see Optional Controls |
 
-**Section 5: ~60%**
+**Section 5: ~60%** (to be re-scored)
 
 ### Section 6 — Docker Security Operations
 
 | Control | Status | Implementation |
 |---|---|---|
-| Image vulnerability scanning (regular) | ✓ | Trivy at deploy via CI/CD |
-| Container health monitoring | ✓ | NewRelic infrastructure agent; Docker health checks |
+| Image vulnerability scanning (regular) | ~ | Our own images are scanned when they are built and once a week; `run-report.sh` scans on demand |
+| Container health monitoring | ✓ | Docker health checks; NewRelic infrastructure agent where installed (optional) |
 | AIDE covers Docker config directories | ✓ | Docker config paths included in AIDE rules — `setup-aide.sh` |
-| Centralised log management | ✓ | NewRelic remote log shipping |
-| Image signing / provenance | ~ | Supply chain relies on CI/CD signed artefacts; image-layer signing not implemented |
-| SBOM / content trust programme | ✗ | Not implemented — see Architectural Exceptions |
-| Formal image update cadence | ~ | Blue/green CI/CD; no automated rebuild trigger on upstream base image patch |
+| Centralised log management | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
+| Image signing / provenance | Under review | Our own images are signed when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| SBOM / content trust programme | ~ | SBOMs are produced for our own images — see Architectural Exceptions |
+| Formal image update cadence | ~ | Our own images are checked for base image changes every week. Third-party images change when a project changes its tag |
 
-**Section 6: ~35%**
+**Section 6: ~35%** (to be re-scored)
 
 ---
 
@@ -156,15 +160,15 @@ Controls addressable by host OS and Docker daemon configuration:
 |---|---|---|
 | Web-layer attack filtering | Cloudflare + ModSecurity | CIS section 1 network security intent exceeded by four-layer perimeter |
 | MFA for administrative access | VPN / SSH bastion | Admin access requires MFA before reaching the host |
-| Supply chain integrity | CI/CD (signed + encrypted artefacts) | Images arrive via a validated, signed delivery pipeline |
+| Supply chain integrity | CI/CD (signed + encrypted artefacts) | Under review (G11, G12) |
 
 ### Architectural Exceptions
 
 | Control | Position | Compensating Controls |
 |---|---|---|
-| Image signing (Cosign/DCT) at host | Image signing infrastructure requires a signing programme with key management, a signing station in the CI/CD pipeline, and verification at deploy. The CI/CD pipeline provides equivalent supply chain integrity via signed and encrypted artefact packages validated on the host. Full image-layer Cosign signing is a CI/CD pipeline concern, not a host configuration concern. | Signed CI/CD artefacts; Trivy CRITICAL gate; AppArmor; seccomp |
-| SBOM programme | A full SBOM programme (generation, storage, tracking) is a CI/CD operations concern. Trivy provides the equivalent security value (vulnerability detection from the same sources that SBOM would track) at deploy time. | Trivy vulnerability scanning |
-| Host anti-malware | See [iso27001.md](iso27001.md) for the full position. CIS Docker context: scanning container overlay filesystems with host-level AV produces high false-positive rates and does not reflect the actual container image content. Trivy scans the actual image layers pre-deployment. | Trivy; AppArmor; seccomp; ModSecurity; Cloudflare |
+| Image signature verification at host | Our own images are signed when they are built. Verification on the host is under review (G11); `scan-image.sh --verify-signature` checks an image on demand. | AppArmor; seccomp |
+| SBOM programme | An SBOM is produced for each of our own images. Tracking them per host is a CI/CD operations concern. | Image scans at build time |
+| Host anti-malware | See [iso27001.md](iso27001.md) for the full position. CIS Docker context: scanning container overlay filesystems with host-level AV produces high false-positive rates and does not reflect the actual container image content. Trivy scans the image layers of our own images when they are built. | AppArmor; seccomp; ModSecurity; Cloudflare |
 
 ### Optional Controls
 
@@ -178,12 +182,12 @@ Controls addressable by host OS and Docker daemon configuration:
 
 ## Why Excluded Today
 
-CIS Docker Benchmark sections 5 and 6 assume a container operations programme: a private registry with signing infrastructure, formal SBOM tracking, and an image update process beyond what deployment automation can provide. These are CI/CD and platform engineering concerns that sit above the scope of host configuration scripts.
+CIS Docker Benchmark sections 5 and 6 assume a container operations programme: a private registry with signing infrastructure, formal SBOM tracking, and an image update process beyond what deployment automation can provide. The open items are under review (G11, G15).
 
-The primary security value of the Docker Benchmark (sections 1–3) is strongly covered. The compensating controls for section 5 gaps (AppArmor, seccomp, no-new-privileges) are in place and provide meaningful risk reduction.
+The daemon settings (sections 2 and 3) are covered, apart from container egress (G1). Section 1 has one item under review (G13). AppArmor and seccomp are compensating controls for section 5.
 
 Open technical gaps are tracked in [gaps.md](gaps.md).
 
 ---
 
-*Last updated: 2026-05-03*
+*Last full review: 2026-05-03. Claims corrected: 2026-12-23.*
