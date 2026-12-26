@@ -104,6 +104,9 @@ no safe default stops the run *before any step runs*, naming the key.
 | `DH_OBSERVABILITY` | `--observability=` | off |
 | `DH_OBSERVABILITY_ENDPOINT` | `--observability-endpoint=` | — |
 | `DH_OBSERVABILITY_KEY_FILE` | `--observability-key-file=` | — |
+| `DH_SECURITY_EVENTS_ENDPOINT` | OTLP URL for the [host security events](#host-security-events-any-otlp-endpoint) | off |
+| `DH_SECURITY_EVENTS_KEY_FILE` | root-only file holding that endpoint's auth header | **required** with the endpoint |
+| `DH_SECURITY_EVENTS_PROTOCOL` | `http` or `grpc` | `http` |
 | `DH_ALLOW_NON_DEBIAN` | continue on a non-Debian OS | `no` (abort) |
 | `DH_REPO_UPDATE` | `git pull` an existing checkout | `yes` |
 | `DH_REPO_RECLONE` | re-clone a non-git directory | `no` |
@@ -1571,6 +1574,78 @@ sudo ./setup.sh --observability=opentelemetry \
   --force=observability
 ```
 
+### Host security events (any OTLP endpoint)
+
+Sends SSH logins and failures, sudo commands, fail2ban bans and a few auditd events to any
+OpenTelemetry (OTLP) endpoint, each reduced to the fields an investigation needs. **Off by
+default.** It runs beside the observability agent, whichever provider that is, or with none.
+
+```bash
+sudo install -m 600 -o root -g root /dev/null /root/security-events.key
+sudo sh -c 'cat > /root/security-events.key'   # one line, "Header-Name: value", then Ctrl-D
+```
+
+```bash
+# /etc/dockerhosting.env, given to setup.sh as --config=
+DH_SECURITY_EVENTS_ENDPOINT=https://otlp.example.com
+DH_SECURITY_EVENTS_KEY_FILE=/root/security-events.key
+# DH_SECURITY_EVENTS_PROTOCOL=grpc    # default http
+```
+
+The key file's line is the header the endpoint wants, such as `Authorization: Bearer xxx` or
+`api-key: xxx`. The endpoint is the base URL: `/v1/logs` is added to it for HTTP. One of the two
+keys without the other stops `setup.sh` before any step runs. To switch it on without the rest of
+setup, run `scripts/setup-security-events.sh --endpoint=<url> --key-file=<file> [--protocol=grpc]`.
+Both are safe to re-run; the container is recreated only when something changed.
+
+**What is sent.** `event.name` is also the log's body, and every event has `host.name`:
+
+| `event.name` | Other fields |
+|---|---|
+| `ssh.login` | `auth.method`, `user.name`, `client.address`, `ssh.key_fingerprint` |
+| `ssh.session` | `session.type` (`shell`, `command`, `forced-command`, `subsystem`), `user.name`, `client.address`. Needs `LogLevel VERBOSE`, which `harden-ssh.sh` sets |
+| `ssh.login_failed` | `event.reason` (`unknown_account`, `rejected`, `left_before_login`), `client.address`, and `user.name` when the account exists |
+| `sudo.command` | `user.name`, `user.target.name`, `process.executable.path`, `event.outcome` |
+| `fail2ban.ban` | `fail2ban.jail`, `client.address` |
+| `audit.<rule or type>` | `event.outcome`, `user.name`, `user.target.name`, `process.executable.path`, `audit.id` (look it up on the host with `ausearch -a`) |
+| `security_events.heartbeat` | `events.dropped`; every 5 minutes. Alert when it stops: no event is not the same as no problem |
+
+The audit events are those of `setup-audit.sh`'s rules `identity`, `sshd_config`, `pam_config`,
+`user_management`, `group_management`, `kernel_modules`, `bootloader` and `systemd`, changes to the
+sudo rules (`audit.sudoers`), and accounts added, removed or changed, audit rules changed, and the
+audit service stopping.
+
+**What is never sent.** A source line. The filter
+([`security-events.lua`](templates/observability/security-events.lua)) builds each event from the
+fields above and drops everything else: command arguments, a name typed for an account that does not
+exist (people type passwords there), and any line it does not recognise. A line that only claims to
+come from sshd or sudo is dropped too, because journald records which program wrote it. Account names
+and client addresses are sent: check that your endpoint may hold them.
+
+**Limits.** At most 100 events of one name per 5 minutes, so a flood of failed logins can neither run
+up a bill nor hide a successful login; the next heartbeat reports how many were dropped. Undelivered
+events wait on disk, at most 20 MB, and read positions survive a restart. The first start begins at
+the end of each log, so no history is sent.
+
+**The container** is `fluent/fluent-bit` (pinned), `security-events`: not root, no capability, no
+Docker socket, a read-only root filesystem, `/var/log` read-only, 64 MB of memory at most. It verifies
+the endpoint's certificate and host name. The header is in `/etc/observability/security-events.env`
+(root, mode 600) and in no other file or argument. The endpoint joins the egress allowlist below,
+which opens 443/tcp; for another port on a public address also set
+`DH_FIREWALL_EXTRA_EGRESS=tcp:<ip>:<port>`.
+
+It is separate from the `opentelemetry` provider because a host has one provider, so using that one
+would replace New Relic's agent; because it needs the Docker socket and the whole filesystem; and
+because its image has no `journalctl`, which the collector's journald receiver runs. It sends no
+metric, container log or slow query, so it duplicates nothing a provider sends.
+
+**Turn it off:** remove the keys from the config file, then
+
+```bash
+sudo docker compose -f /opt/observability/security-events/docker-compose.yml down
+sudo sh -c 'rm -r /opt/observability/security-events /etc/observability/security-events.*'
+```
+
 ### Egress allowlist (ipset + refresh timer)
 
 ufw is the host's egress firewall; ufw has no native FQDN support. Approach:
@@ -1619,7 +1694,8 @@ refresh with `sudo systemctl start observability-egress-refresh.service`.
 ### Non-coexistence rule
 
 **Sites MUST NOT run their own `newrelic-infra`, `otel-collector`, or
-equivalent container.** Exactly one observability provider per host.
+equivalent container.** Exactly one observability provider per host. (The host security events
+container above is not a provider: it sends security events only.)
 
 Two agents on one host:
 - Double-count host CPU/memory/disk/network metrics.

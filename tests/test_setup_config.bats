@@ -69,7 +69,7 @@ _fake_checkout() {
         configure-firewall install-observability harden-kernel setup-ntp setup-audit \
         setup-auto-updates harden-docker setup-apparmor setup-pam-policy setup-aide \
         harden-shared-memory setup-fail2ban-enhanced setup-email harden-bootloader \
-        harden-usb harden-ssh setup-ssh-mfa setup-logrotate; do
+        harden-usb harden-ssh setup-ssh-mfa setup-logrotate setup-security-events; do
         printf '#!/bin/bash\necho "%s $*" >> "%s"\n' "$s" "$STEP_LOG" > "$FAKE/scripts/$s.sh"
     done
     # run_full_setup ends by creating /opt/apps and /var/log/docker-sites
@@ -278,7 +278,7 @@ EOF
     grep -q '^harden-docker --userns-remap=no' "$STEP_LOG"
     grep -qxF "setup-logrotate docker-system /var/lib/docker/containers root" "$STEP_LOG"
     # opt-in steps default to skip; ssh hardening answered "no"
-    ! grep -qE '^(setup-email|harden-bootloader|harden-usb|setup-ssh-mfa|harden-ssh|install-observability)' "$STEP_LOG"
+    ! grep -qE '^(setup-email|harden-bootloader|harden-usb|setup-ssh-mfa|harden-ssh|install-observability|setup-security-events)' "$STEP_LOG"
     [[ "$output" == *"DH_USB not set, using default 'no'"* ]]
 }
 
@@ -420,4 +420,29 @@ EOF2
     _status_is 1
     [[ "$output" == *"single line"* ]]
     [[ "$output" != *"REACHED"* ]]
+}
+
+# ── host security events ─────────────────────────────────────────────────────
+
+@test "security events: both keys set run setup-security-events.sh with the key file's path" {
+    _fake_checkout
+    printf 'DH_SSH_HARDEN=no\nDH_USERNS_REMAP=no\nDH_SECURITY_EVENTS_ENDPOINT=https://otlp.example.com:4317\nDH_SECURITY_EVENTS_KEY_FILE=/root/otlp.key\nDH_SECURITY_EVENTS_PROTOCOL=grpc\n' > "$CFG"
+    run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\"; dh_preflight; run_full_setup" < /dev/null
+    _status_is 0
+    grep -qxF 'setup-security-events --endpoint=https://otlp.example.com:4317 --key-file=/root/otlp.key --protocol=grpc' "$STEP_LOG"
+    : > "$STEP_LOG"
+    run _with_timeout 30 bash -c "source \"$REPO_ROOT/setup.sh\"; DOCKERHOSTING_DIR=\"$FAKE\"; dh_configure --non-interactive --config=\"$CFG\" --skip=security-events; dh_preflight; run_full_setup" < /dev/null
+    _status_is 0
+    [ "$(grep -c '^setup-security-events' "$STEP_LOG")" -eq 0 ]
+}
+
+@test "security events: an endpoint without a key file, or the reverse, stops before any step runs" {
+    local line
+    for line in DH_SECURITY_EVENTS_ENDPOINT=https://otlp.example.com DH_SECURITY_EVENTS_KEY_FILE=/root/otlp.key; do
+        echo "$line" > "$CFG"
+        run _drive 'dh_configure --config="$1"; dh_preflight; echo REACHED' "$CFG"
+        _status_is 1
+        [[ "$output" == *"need both DH_SECURITY_EVENTS_ENDPOINT and DH_SECURITY_EVENTS_KEY_FILE"* ]]
+        [[ "$output" != *REACHED* ]]
+    done
 }

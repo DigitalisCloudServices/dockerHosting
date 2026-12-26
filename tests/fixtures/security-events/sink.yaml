@@ -1,0 +1,26 @@
+# The OTLP endpoint of test_security_events_e2e.bats: TLS, an auth header it insists on, and
+# everything it receives written to a file.
+extensions:
+  bearertokenauth:
+    token: e2e-token$$HOME
+receivers:
+  otlp:
+    protocols:
+      http:
+        endpoint: 0.0.0.0:14318
+        tls: { cert_file: /certs/server.pem, key_file: /certs/server.key }
+        auth: { authenticator: bearertokenauth }
+      grpc:
+        endpoint: 0.0.0.0:14317
+        tls: { cert_file: /certs/server.pem, key_file: /certs/server.key }
+        auth: { authenticator: bearertokenauth }
+exporters:
+  file:
+    path: /out/logs.json
+    append: true
+    flush_interval: 200ms
+service:
+  extensions: [bearertokenauth]
+  telemetry: { metrics: { level: none } }
+  pipelines:
+    logs: { receivers: [otlp], exporters: [file] }

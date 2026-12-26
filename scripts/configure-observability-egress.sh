@@ -12,6 +12,10 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 # - Adds a ufw rule allowing 443/tcp to that set.
 # - Installs a systemd timer (boot + daily) to refresh the set.
 #
+# The set also holds the endpoint of the host security events, when
+# setup-security-events.sh has written /etc/observability/security-events.egress.
+# That script runs this one with --provider=security-events.
+#
 # Why not dnsmasq+ipset: that pattern auto-populates from live DNS
 # lookups, useful for many or unknown FQDNs. We have a fixed 4-FQDN
 # list known at install time, so a periodic refresh is sufficient and
@@ -101,6 +105,12 @@ else
     exit 1
 fi
 
+# The one set serves both, so --force must not drop the security events' endpoint.
+EGRESS_FILES=("$EGRESS_FILE")
+if [[ "$PROVIDER" != security-events && -f "$OBS_ETC_DIR/security-events.egress" ]]; then
+    EGRESS_FILES+=("$OBS_ETC_DIR/security-events.egress")
+fi
+
 # ── ensure dependencies ─────────────────────────────────────────────────────
 
 ensure_packages() {
@@ -152,7 +162,7 @@ populate_ipset() {
                 added=$((added + 1))
             fi
         done < <(getent ahostsv4 "$fqdn" 2> /dev/null | awk '{print $1}' | sort -u | sed 's/.*/& /')
-    done < "$EGRESS_FILE"
+    done < <(cat "${EGRESS_FILES[@]}")
 
     log_info "ipset '$IPSET_NAME': $added entries from $total FQDNs"
 }
@@ -240,19 +250,17 @@ IPSET_NAME="obs_egress_ips"
 OBS_ETC_DIR="/etc/observability"
 OBS_TEMPLATE_DIR="/opt/dockerHosting/templates/observability"
 
-provider_file="$OBS_ETC_DIR/provider"
-[[ -f "$provider_file" ]] || { echo "no provider configured"; exit 0; }
-provider="$(cat "$provider_file")"
-
-runtime_egress="$OBS_ETC_DIR/${provider}.egress"
-template_egress="$OBS_TEMPLATE_DIR/${provider}.egress"
-if [[ -f "$runtime_egress" ]]; then
-    egress_file="$runtime_egress"
-elif [[ -f "$template_egress" ]]; then
-    egress_file="$template_egress"
-else
-    echo "no egress file for $provider"; exit 0
-fi
+# The installed provider's list, and the host security events' list.
+provider="$(cat "$OBS_ETC_DIR/provider" 2>/dev/null || true)"
+egress_files=()
+for name in $provider security-events; do
+    if [[ -f "$OBS_ETC_DIR/${name}.egress" ]]; then
+        egress_files+=("$OBS_ETC_DIR/${name}.egress")
+    elif [[ -f "$OBS_TEMPLATE_DIR/${name}.egress" ]]; then
+        egress_files+=("$OBS_TEMPLATE_DIR/${name}.egress")
+    fi
+done
+((${#egress_files[@]} > 0)) || { echo "no egress list configured"; exit 0; }
 
 # Recreate the set fresh so stale IPs eventually age out.
 if ipset list "$IPSET_NAME" >/dev/null 2>&1; then
@@ -270,7 +278,7 @@ while IFS= read -r fqdn; do
         [[ -z "$ip" || "$ip" == *:* ]] && continue
         ipset add "${IPSET_NAME}_new" "$ip" -exist
     done < <(getent ahostsv4 "$fqdn" 2>/dev/null | awk '{print $1}' | sort -u | sed 's/.*/& /')
-done < "$egress_file"
+done < <(cat "${egress_files[@]}")
 
 # Atomic swap
 ipset swap "${IPSET_NAME}_new" "$IPSET_NAME"
