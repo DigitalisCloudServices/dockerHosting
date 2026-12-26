@@ -359,6 +359,17 @@ MOCK_BODY
     [ "$output" = "0" ]
 }
 
+@test "install-observability: newrelic never scans the host's processes" {
+    # Each read of another process is refused by AppArmor and written to the audit log.
+    run bash "$SCRIPT" --provider=newrelic --observability-key="$VALID_NR_KEY"
+    [ "$status" -eq 0 ]
+    local compose="$OBS_OPT_DIR/newrelic/docker-compose.yml"
+    assert_file_contains "$compose" "NRIA_METRICS_PROCESS_SAMPLE_RATE: -1"
+    assert_file_contains "$compose" "http://127.0.0.1:8003/v1/status/ready"
+    run grep -E '^[^#]*(pgrep|ps )' "$compose"
+    [ "$status" -ne 0 ]
+}
+
 @test "install-observability: newrelic install writes agent YAML with the interface filters" {
     bash "$SCRIPT" --provider=newrelic --observability-key="$VALID_NR_KEY"
     assert_file_exists "$OBS_OPT_DIR/newrelic/newrelic-infra.yml"
