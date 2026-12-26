@@ -4,8 +4,7 @@
 # docker is a stub that logs every call and answers the few queries the updater
 # makes from fixture files; the project's deploy-blue-green.sh is a stub that
 # logs into the same file, so the tests assert the exact call sequence.  The
-# tests marked "channel" run the real download path with curl stubbed and need
-# Linux tools (md5sum, GNU stat), like tests/lib/test_gcs.bats.
+# tests marked "channel" run the real download path with curl stubbed.
 
 load 'helpers/common'
 
@@ -205,9 +204,8 @@ JSON
 }
 
 # Pin an infra artifact whose extraction rewrites the given files (and a file in
-# the certs directory).  Linux only: _dotenv_set uses GNU sed -i.
+# the certs directory).
 _infra_artifact_changing() {
-    sed --version > /dev/null 2>&1 || skip "needs GNU sed (_dotenv_set uses sed -i)"
     local f="$BATS_TEST_TMPDIR/infra" x
     mkdir -p "$f/certs"
     for x in "$@"; do echo new > "$f/$x"; done
@@ -426,14 +424,9 @@ _lib() {
 
 # ── channel path: artifact-stale (real download code, curl stubbed) ───────────
 
-# Linux only (md5sum, GNU stat for the GCS token cache).  A fresh token cache
-# entry means no OAuth call; curl serves the channel metadata and empty tarballs.
+# curl serves the channel metadata and empty tarballs.
 _channel_setup() {
-    [[ "$(uname)" == "Linux" ]] || skip "needs Linux md5sum/stat (token cache)"
-    local key
-    key="$(printf '%s' "${PROJ}/secrets/gcs_service_account.json" | md5sum | cut -c1-16)"
-    TOKEN_CACHE="/tmp/.gcs_token_${key}"
-    printf 'tok' > "$TOKEN_CACHE"
+    seed_gcs_token "${PROJ}/secrets/gcs_service_account.json"
     mkdir -p "$BATS_TEST_TMPDIR/empty"
     tar -czf "$BATS_TEST_TMPDIR/empty.tar.gz" -C "$BATS_TEST_TMPDIR/empty" .
     cat > "$BATS_TEST_TMPDIR/channel.json" <<'JSON'
@@ -478,7 +471,7 @@ teardown() { rm -f "${TOKEN_CACHE:-}"; }
     _channel_setup
     _install_bg_script
     _enable_bg
-    sed -i 's/^WORKER_GIT_HASH=.*/WORKER_GIT_HASH=newworker/' "${PROJ}/.env"
+    sed -i.bak 's/^WORKER_GIT_HASH=.*/WORKER_GIT_HASH=newworker/' "${PROJ}/.env"
     _update
     [ "$status" -eq 0 ]
     _never_logged ' up '

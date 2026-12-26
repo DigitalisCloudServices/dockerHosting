@@ -119,6 +119,10 @@ By default, all artifacts are:
 - `signed: true` — requires `--artifact-signing-pub-key-file` at deployment
 - `encrypted: true` — requires `--artifact-aes-key-file` at deployment
 
+These flags describe the artifact; they cannot lower what a host requires. A host that has the keys refuses unsigned, unencrypted and `local` artifacts unless its operator names them in the host's policy file (see "Host artifact policy" in the README).
+
+For signed artifacts, `git_hash` must be exactly the value the bundle was built with, and `name` (or `infra`) must be the bundle's type: hosts compare both with the signed manifest.
+
 For public artifacts (e.g., hosted on a CDN), set both to `false`:
 ```json
 {
@@ -275,14 +279,14 @@ sudo /opt/dockerHosting/deploy-site.sh \
 
 ## Common Issues
 
-**Issue**: Deployment fails with "channel metadata is missing infra"
+**Issue**: Deployment fails with "infra is missing"
 **Solution**: Ensure `infra` is a top-level object, not `infra_artifact` string
 
-**Issue**: "Unsupported storage type" error
-**Solution**: Ensure `type` field is exactly `"gcs"`, `"http"`, or `"https"` (lowercase)
+**Issue**: "unsupported storage type" error
+**Solution**: Ensure `type` field is exactly `"gcs"`, `"http"`, `"https"` or `"local"` (lowercase)
 
 **Issue**: 404 when downloading artifacts
 **Solution**: Verify `bucket` and `path` match the actual GCS upload location
 
-**Issue**: "AES key required" error but artifact is unencrypted
+**Issue**: "there is no AES key" error but artifact is unencrypted
 **Solution**: Set `"encrypted": false` in the channel metadata

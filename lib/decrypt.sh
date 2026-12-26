@@ -9,6 +9,14 @@
 #   decrypt.sh --bundle <path> --out <dir>
 #   decrypt.sh --bundle <path> --dry-run
 #
+# Optional checks on the signed manifest (all need SKIP_SIGNATURE=false):
+#   --expect-type <type>        manifest type must be exactly this
+#   --expect-git-hash <hash>    manifest git_hash must be exactly this
+#   --min-created-at <time>     manifest created_at must not be older (exit 4)
+#   --created-at-out <file>     write the manifest's created_at to this file
+# Only an ML-DSA-87 or ECDSA P-384 signature covers the manifest. With just an RSA
+# key these checks are skipped with a warning and --created-at-out writes nothing.
+#
 # When SKIP_ENCRYPTION=true the bundle is a plain tar.gz produced by
 # encrypt.sh in skip-encryption mode. The script copies it to --out-tar
 # (or extracts to --out) with no crypto operations.
@@ -23,13 +31,23 @@
 #   1  verification failure
 #   2  usage / argument error
 #   3  decryption failure
+#   4  the bundle is older than --min-created-at
 
 set -euo pipefail
+
+# Never import Python modules from the working directory, which may belong to an
+# unprivileged user.
+export PYTHONSAFEPATH=1
 
 BUNDLE_PATH=""
 OUTPUT_DIR=""
 OUT_TAR=""
 DRY_RUN=false
+EXPECT_TYPE=""
+EXPECT_GIT_HASH=""
+MIN_CREATED_AT=""
+CREATED_AT_OUT=""
+BIND_MANIFEST=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -48,6 +66,20 @@ while [[ $# -gt 0 ]]; do
         --dry-run)
             DRY_RUN=true
             shift
+            ;;
+        --expect-type | --expect-git-hash | --min-created-at | --created-at-out)
+            [[ -n "${2:-}" ]] || {
+                echo "ERROR: $1 requires a value" >&2
+                exit 2
+            }
+            case "$1" in
+                --expect-type) EXPECT_TYPE="$2" ;;
+                --expect-git-hash) EXPECT_GIT_HASH="$2" ;;
+                --min-created-at) MIN_CREATED_AT="$2" ;;
+                --created-at-out) CREATED_AT_OUT="$2" ;;
+            esac
+            BIND_MANIFEST=true
+            shift 2
             ;;
         *)
             echo "ERROR: unknown argument: $1" >&2
@@ -78,6 +110,12 @@ done
 
 SKIP_ENCRYPTION="${SKIP_ENCRYPTION:-true}"
 SKIP_SIGNATURE="${SKIP_SIGNATURE:-true}"
+
+[[ "${BIND_MANIFEST}" == "true" && "${SKIP_SIGNATURE}" != "false" ]] &&
+    {
+        echo "ERROR: the manifest checks need a verified signature (SKIP_SIGNATURE=false)" >&2
+        exit 2
+    }
 
 # ── Skip-crypto mode ──────────────────────────────────────────────────────────
 # The bundle is the content tar directly — copy or extract without crypto.
@@ -266,6 +304,7 @@ verify_signatures() {
             return 1
         }
         echo "  SHA-384 payload hash OK."
+        MANIFEST_SIGNED=true
     fi
     if [[ " ${kinds[*]} " != *" ml-dsa-87 "* ]]; then
         echo "  WARNING: no ML-DSA-87 (post-quantum) signing key configured — RSA/ECDSA-only verification is deprecated." >&2
@@ -273,9 +312,56 @@ verify_signatures() {
     fi
 }
 
+# Checks that the signed manifest describes the artifact the caller asked for.
+# Exits 1 on a mismatch and 4 when it is older than MIN_CREATED_AT.
+check_manifest() {
+    if [[ "${MANIFEST_SIGNED}" != "true" ]]; then
+        echo "  WARNING: only an RSA signature was verified. It does not cover manifest.json, so the artifact's type, git_hash and age are NOT checked." >&2
+        echo "           Add the ML-DSA-87 and ECDSA P-384 public keys to the signing public key file." >&2
+        return 0
+    fi
+    local created_at rc=0
+    created_at="$(
+        python3 - "${MANIFEST}" "${EXPECT_TYPE}" "${EXPECT_GIT_HASH}" "${MIN_CREATED_AT}" << 'PYEOF'
+import json, re, sys
+
+path, want_type, want_hash, floor = sys.argv[1:]
+manifest = json.load(open(path))
+
+
+def refuse(why, code=1):
+    print(f"FATAL: {why}", file=sys.stderr)
+    sys.exit(code)
+
+
+def is_time(value):
+    return isinstance(value, str) and re.fullmatch(
+        r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z", value)
+
+
+for key, want in (("type", want_type), ("git_hash", want_hash)):
+    if want and manifest.get(key) != want:
+        refuse(f"the signed manifest says {key}={manifest.get(key)!r}, but {want!r} is being installed")
+created_at = manifest.get("created_at")
+if not is_time(created_at):
+    refuse(f"the signed manifest has no usable created_at ({created_at!r})")
+if floor and not is_time(floor):
+    refuse(f"--min-created-at is not a time like 2026-01-31T12:00:00Z ({floor!r})", 2)
+if created_at < floor:
+    refuse(f"the artifact was built at {created_at}, before the installed one ({floor}): downgrade refused", 4)
+print(created_at)
+PYEOF
+    )" || rc=$?
+    [[ "${rc}" -eq 0 ]] || exit "${rc}"
+    echo "  Manifest OK: type=${EXPECT_TYPE:-any} git_hash=${EXPECT_GIT_HASH:-any} created_at=${created_at}"
+    [[ -z "${CREATED_AT_OUT}" ]] || printf '%s\n' "${created_at}" > "${CREATED_AT_OUT}"
+}
+
+MANIFEST_SIGNED=false
 if [[ "${SKIP_SIGNATURE}" == "false" ]]; then
     echo "  Verifying signatures..."
     verify_signatures || exit 1
+    if [[ "${BIND_MANIFEST}" == "true" ]]; then check_manifest; fi
 else
     echo "  Skipping signature verification (SKIP_SIGNATURE=true)"
 fi
