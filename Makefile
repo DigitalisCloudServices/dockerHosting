@@ -138,7 +138,8 @@ test-traefik: check-deps
 test-lib: check-deps
 	@echo "Running lib/ script tests..."
 	@bats --recursive tests/lib/ tests/test_compose_overlays.bats tests/test_blue_green.bats \
-		tests/test_gateway_switch.bats tests/test_kong_port.bats tests/test_gateway_live_port.bats
+		tests/test_gateway_switch.bats tests/test_kong_port.bats tests/test_gateway_live_port.bats \
+		tests/test_channel_trust.bats
 
 test-syntax: check-deps
 	@echo "Running syntax checks..."

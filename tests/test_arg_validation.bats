@@ -180,9 +180,6 @@ EOF
 }
 
 @test "deploy-site: _apply_env_file overwrites existing keys in target" {
-    # _env_set uses GNU sed -i; skip on BSD sed hosts (e.g. macOS dev machines).
-    # Target deployment hosts (Debian) have GNU sed and exercise this path in production.
-    [[ "$(uname)" == "Linux" ]] || skip "GNU sed required (preexisting _env_set behaviour)"
     tmpdir="$(mktemp -d)"
     src="$tmpdir/overrides.env"
     target="$tmpdir/.env"

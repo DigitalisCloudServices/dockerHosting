@@ -155,7 +155,7 @@ sudo ./deploy-site.sh \
 1. Creates a dedicated system user (`nologin`) and deployment directory
 2. Authenticates to GCS and downloads the `infra` artifact (bootstrap only — contains `docker-compose.yml`, nginx/Kong config, and any project-specific scripts)
 3. Extracts the infra artifact, generates application secrets
-4. Copies GCS and decryption keys into `infra/secrets/` (root-only, mode 600)
+4. Copies the GCS and artifact keys into `<deploy-dir>/secrets/` (root-only directory). The artifact keys go in before the infra artifact is accepted, because their presence is what makes signing and encryption mandatory (see [Host artifact policy](#host-artifact-policy))
 5. Writes a minimal `.env` (COMPOSE_PROJECT_NAME, GCS bucket, Kong port, registry, infra hash)
 6. Calls `lib/update-site.sh <deploy-dir> --trigger bootstrap` — downloads all remaining artifacts, runs `bootstrap` lifecycle hooks, and starts the stack
 7. Configures Traefik routing, log rotation, and a systemd timer for ongoing updates
@@ -181,6 +181,7 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--apisix-port <port>` | APISIX internal HTTPS port. Default: `APISIX_HTTPS_PORT` in the site's `.env`, else the first free port from 8444 that no site's Kong or APISIX port uses (a single-site host gets 8444). Written to the site's `.env` |
 | `--gateway-live-port <port>` | Port Traefik sends traffic to: the Kong port or the APISIX port. Default: `GATEWAY_LIVE_PORT` in the site's `.env`, else the Kong port. `scripts/update-traefik-port.sh <site>` applies it to Traefik; remove the line to go back to Kong |
 | `--setup-timer <yes\|no>` | Install systemd updater timer (default: yes) |
+| `--allow-downgrade` | Accept signed artifacts that are older than the ones last installed for this site (see [What a signature is good for](#what-a-signature-is-good-for)) |
 | `--non-interactive` | Skip all prompts |
 
 ## Traefik Proxy
@@ -286,7 +287,9 @@ dockerHosting/
 ├── Makefile                          # Developer targets: make lint, make test
 ├── .shellcheckrc                     # shellcheck configuration
 ├── lib/                              # Shared runtime libraries (deployed to server)
+│   ├── artifact-policy.sh            # What this host accepts from a release channel (sourced)
 │   ├── decrypt.sh                    # Artifact verification + decryption (AES-256-GCM/CBC)
+│   ├── env-file.sh                   # Literal, atomic KEY=VALUE writes to .env (sourced)
 │   ├── gcs.sh                        # GCS OAuth2 helpers (_gcs_access_token, _gcs_https_url)
 │   ├── update-site.sh                # Generic artifact updater — runs on every timer cycle
 │   ├── update-site-bluegreen.sh      # Opt-in blue/green mode for update-site.sh (sourced)
@@ -599,7 +602,7 @@ sudo ./scripts/setup-users.sh myapp /opt/apps/myapp
 
 ## Requirements
 
-- **OS**: Debian Trixie (Debian 13)
+- **OS**: Debian Trixie (Debian 13). The updater needs Python 3.11 or later: it relies on `PYTHONSAFEPATH` so that root never imports a Python module from the site directory, and older versions ignore that setting
 - **Access**: Root or sudo privileges
 - **Network**: Internet connection for package downloads
 
@@ -671,7 +674,8 @@ CI (GitHub Actions)
 Server (systemd timer → lib/update-site.sh <deploy-dir>)
   │  reads prod-latest.json
   │  compares channel hashes to .env hashes
-  │  downloads + decrypts stale artifacts
+  │  checks the channel against the host's artifact policy
+  │  downloads, verifies + decrypts all stale artifacts before installing any
   │  runs 'update' pre-start lifecycle hooks
   │  writes to artifact-cache/<name>.tar.gz  (stable bind-mount path)
   │  docker compose up -d --force-recreate <labeled services>
@@ -751,13 +755,60 @@ Each artifact declares its storage backend explicitly:
 
 #### Security flags
 
-Each artifact can opt out of signing and/or encryption:
+The channel says how each artifact was published:
 
 - `signed: true` — Artifact bundle is signed (requires the signing public key file; see *Signing keys* below)
 - `encrypted: true` — Artifact content is AES-256-GCM encrypted (requires AES key)
 - `signed: false, encrypted: false` — Plain tar.gz, no verification (useful for public CDN artifacts or `type: local`)
 
-Default: both `true` if not specified. These flags do not apply to `type: local` artifacts (which are not downloaded or verified).
+Default: both `true` if not specified; any value other than `true` or `false` is refused. `type: local` artifacts are not downloaded or verified, so they count as unsigned whatever the flags say.
+
+The flags describe the artifact. They do not decide what the host accepts: the channel file is not signed, so the host decides that itself.
+
+#### Host artifact policy
+
+| On the host | Then |
+|---|---|
+| `<deploy-dir>/secrets/artifact_signing_public_key.pem` exists | `signed` must be `true` |
+| `<deploy-dir>/secrets/artifact_aes_key.txt` exists | `encrypted` must be `true` |
+| Either exists | `type: local` is refused |
+| No signing key | Unsigned artifacts install as before, with an `INSTALLED WITHOUT A SIGNATURE CHECK` warning on every install |
+
+Deliberate exceptions go in a policy file for the site, outside the deploy directory: `/etc/dockerhosting/artifact-policy.d/<deploy-dir with "-" for "/">.conf`, so `/opt/apps/mysite` uses `opt-apps-mysite.conf`. One exception per line, for one artifact; text after `#` is ignored:
+
+```bash
+sudo mkdir -p -m 755 /etc/dockerhosting/artifact-policy.d
+sudo tee /etc/dockerhosting/artifact-policy.d/opt-apps-mysite.conf << 'EOF'
+allow-unsigned    wordpress   # public CDN download
+allow-unencrypted wordpress
+allow-local       plugins     # NFS mount
+EOF
+```
+
+| Line | Accepts |
+|---|---|
+| `allow-unsigned <artifact>` | `signed: false` for that artifact |
+| `allow-unencrypted <artifact>` | `encrypted: false` for that artifact |
+| `allow-local <artifact>` | `type: local` for that artifact |
+| `allow-downgrade <artifact>` | A signed bundle older than the installed one, on every run. For a single rollback use `--allow-downgrade` instead |
+
+The file and its directory must belong to root and not be writable by group or others; otherwise, or when a line is not one of the four above, the update stops. When the policy refuses an artifact, nothing is installed, and the error names the file and the exact line to add. **A site that has keys and also uses unsigned, unencrypted or local artifacts needs this file, or its updates stop.**
+
+Every stale artifact is downloaded and verified on every attempt, before any is installed. A copy left in `artifact-cache/` is never taken as verified. The GCS access token is sent to `https://storage.googleapis.com/` only.
+
+Values from the channel are also checked for form: artifact names are lower-case (`[a-z][a-z0-9_-]*`, not `infra`), `git_hash` holds only letters, digits and `. _ / -` with no `..`, and two artifacts cannot have the same file name.
+
+#### What a signature is good for
+
+A valid signature proves who built a bundle, not that it is the right one. So the signed manifest must also match the installation:
+
+- `type` is the artifact being installed (`infra` for infra, otherwise the artifact's `name`).
+- `git_hash` is the channel's `git_hash` for that artifact.
+- `created_at` is not older than that of the bundle last installed. The updater records it in `/var/lib/dockerhosting/artifact-state/<site>/<artifact>.created_at`. With no record yet, the first bundle is accepted and recorded.
+
+To roll back to an older build, run the updater by hand with `--allow-downgrade`; it relaxes the age check only. This is also needed after a revert that points the channel at a bundle built earlier; rebuilding the bundle works too.
+
+Only the ML-DSA-87 and ECDSA P-384 signatures cover the manifest. On a host that has just an RSA key none of these three checks is made, and the updater warns on every install. Add the other keys as described next.
 
 #### Signing keys (post-quantum migration)
 
@@ -786,7 +837,8 @@ Artifacts can optionally specify a `target_dir` field to extract to a specific s
 
 - **`target_dir`** (optional) — Relative path within the deployment directory
   - When specified, the artifact tar.gz is extracted to `${DEPLOY_DIR}/${target_dir}` instead of being written to a Docker volume
-  - Path is always relative to the deployment directory root (leading/trailing slashes stripped automatically)
+  - Path is always relative to the deployment directory root (one leading and one trailing slash are stripped automatically)
+  - Refused, before anything is created: `..`, `.` or empty components, a path that leaves the deployment directory through a symlink, an archive that would, and the updater's own `secrets`, `.env`, `artifact-cache` and `infra`
   - Useful for extracting theme files, configuration, or other filesystem-based artifacts
   - Example: `"target_dir": "wp-content/themes/custom"` extracts to `/opt/apps/mysite/wp-content/themes/custom`
   - When omitted, artifacts are written to Docker volumes as `/run/artifact.tar.gz` (default behavior for volume-mounted artifacts)
@@ -875,6 +927,7 @@ Options:
   --skip-artifact-download      Use cached artifacts; skip GCS (--force to restart)
   --force                       Force-recreate all containers even if up to date
   --dry-run                     Check staleness and report but make no changes
+  --allow-downgrade             Accept artifacts older than the installed ones (rollback)
 ```
 
 #### Blue/green mode (opt-in)
@@ -1135,7 +1188,16 @@ Common issues:
 - **Permission errors**: Key files should be readable by root (the script runs as root)
 - **Keys not provided**: If artifacts are encrypted/signed, both keys are required
 
-The script copies these keys to `${DEPLOY_DIR}/infra/secrets/` during deployment. Subsequent updates read from that location.
+The script copies these keys to `${DEPLOY_DIR}/secrets/` during deployment. Subsequent updates read from that location.
+
+### Artifact refused
+
+| Message | Meaning |
+|---|---|
+| `<name>: refused. The channel says signed=false…` (or `encrypted=false`, `type: local`) | The host has keys and the channel offers an unprotected artifact. If that is intended, add the line the message shows to the [policy file](#host-artifact-policy). If not, find out who changed the channel |
+| `the signed manifest says type=…` or `git_hash=…` | The channel points at a bundle built for something else. Publish the channel with the `git_hash` the bundle was built with |
+| `downgrade refused` | The bundle was built before the installed one. For a deliberate rollback run the updater with `--allow-downgrade` |
+| `channel metadata refused: …` | A value in the channel JSON has the wrong form; the message names it |
 
 ### Artifact update fails / container not starting
 
@@ -1149,7 +1211,7 @@ ls -lh /opt/apps/<site>/artifact-cache/
 # Check a specific artifact is a valid tar
 tar tzf /opt/apps/<site>/artifact-cache/frontend.tar.gz | head
 
-# Force re-download and restart
+# Force re-download, verification and restart
 sudo /opt/dockerHosting/lib/update-site.sh /opt/apps/<site> --force
 ```
 
@@ -1680,6 +1742,9 @@ make test-migrate-fstab # fstab UUID migration tests
 | `tests/traefik/test_remove_site.bats` | 13 tests: removal, site listing, domain-to-name conversion |
 | `tests/traefik/test_install_traefik.bats` | 53 tests: nginx detection, migration, config writing, Cloudflare trustedIPs rendering, deploy-drift reinstall |
 | `tests/lib/test_decrypt.bats` | Artifact decryption and signature verification |
+| `tests/lib/test_env_file.bats` | `.env` writes: values are data, mode and owner kept |
+| `tests/lib/test_artifact_policy.bats` | Channel validation, host policy file, `target_dir` confinement |
+| `tests/test_channel_trust.bats` | Whole updates and first installs with hostile channels: unsigned, local, traversal, injection, substitution, rollback (run by `make test-lib`) |
 | `tests/lib/test_gcs.bats` | GCS OAuth2 and download helpers |
 | `tests/test_compose_overlays.bats` | `lib/update-site.sh` compose overlay selection (run by `make test-lib` with `tests/lib/`) |
 | `tests/test_blue_green.bats` | `lib/update-site.sh` blue/green mode: labelled services never recreated in place, switch-over call, dry-run, failure (run by `make test-lib`) |

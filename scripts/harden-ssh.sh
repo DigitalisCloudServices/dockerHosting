@@ -56,7 +56,10 @@ done
 # reported on every run. DH_SSH_ALLOW_RSA=no removes RSA entirely.
 
 CRYPTO_CONF=/etc/ssh/sshd_config.d/10-dockerhosting-crypto.conf
+AUTH_CONF=/etc/ssh/sshd_config.d/00-dockerhosting-auth.conf
+MFA_CONF=/etc/ssh/sshd_config.d/98-mfa.conf
 HARDENING_CONF=/etc/ssh/sshd_config.d/99-hardening.conf
+SSHD_MAIN_CONFIG=/etc/ssh/sshd_config
 SSH_HOSTKEY_DIR="${SSH_HOSTKEY_DIR:-/etc/ssh}"
 SSH_HOME_ROOT="${SSH_HOME_ROOT:-/home}"
 ROOT_HOME="${ROOT_HOME:-/root}"
@@ -132,12 +135,91 @@ write_crypto_conf() {
     echo "[INFO] Wrote SSH cryptography drop-in: $CRYPTO_CONF"
 }
 
-revert_crypto_conf() {
-    if [[ -n "$CRYPTO_PREVIOUS" ]]; then
-        printf '%s\n' "$CRYPTO_PREVIOUS" > "$CRYPTO_CONF"
+# restore_file FILE PREVIOUS_CONTENT — put the content back, or remove FILE if
+# there was none.
+restore_file() {
+    if [[ -n "$2" ]]; then
+        printf '%s\n' "$2" > "$1"
     else
-        rm -f "$CRYPTO_CONF"
+        rm -f "$1"
     fi
+}
+
+revert_crypto_conf() {
+    restore_file "$CRYPTO_CONF" "$CRYPTO_PREVIOUS"
+}
+
+# ── Login policy (managed drop-in, rewritten on every run) ───────────────────
+#
+# The settings that decide who may log in sit in the first drop-in sshd reads.
+# 99-hardening.conf alone loses to any earlier file, such as the
+# 50-cloud-init.conf that cloud-init writes with PasswordAuthentication yes.
+# The 00- name wins over every drop-in that sorts after it; only sshd_config
+# itself (when it sets these before its Include line) or an earlier-named file
+# can still beat it, and check_effective_policy catches that.
+#
+# setup-ssh-mfa.sh (98-mfa.conf) needs KbdInteractiveAuthentication yes. While
+# that drop-in is installed this one must not set the keyword, or it would
+# override the MFA file.
+
+render_auth_conf() {
+    echo "# SSH login policy — managed by dockerHosting harden-ssh.sh, rewritten on every run."
+    echo "# Sorts first because sshd keeps the first value it reads for each keyword."
+    echo "# KbdInteractiveAuthentication is omitted while $MFA_CONF (TOTP) is installed."
+    echo "PermitRootLogin no"
+    echo "PasswordAuthentication no"
+    echo "PermitEmptyPasswords no"
+    [[ -f "$MFA_CONF" ]] || echo "KbdInteractiveAuthentication no"
+}
+
+AUTH_PREVIOUS=""
+AUTH_CHANGED=false
+
+write_auth_conf() {
+    local new
+    mkdir -p "$(dirname "$AUTH_CONF")"
+    new="$(render_auth_conf)"
+    if [[ -f "$AUTH_CONF" ]]; then
+        AUTH_PREVIOUS="$(cat "$AUTH_CONF")"
+        [[ "$AUTH_PREVIOUS" == "$new" ]] && return 0
+    fi
+    printf '%s\n' "$new" > "$AUTH_CONF"
+    chmod 644 "$AUTH_CONF"
+    AUTH_CHANGED=true
+    echo "[INFO] Wrote SSH login policy drop-in: $AUTH_CONF"
+}
+
+# Compares what sshd will really use with the login policy. sshd -T reports the
+# global settings (a Match block can still change them for the users it names).
+# Returns 1 and says which setting, and how to find the line that sets it.
+check_effective_policy() {
+    local eff key want got
+    eff="$(sshd -T -f "$SSHD_MAIN_CONFIG" 2>&1)" || {
+        echo "[ERROR] sshd -T failed, so the login policy could not be verified: $eff"
+        return 1
+    }
+    for key in passwordauthentication permitrootlogin permitemptypasswords kbdinteractiveauthentication; do
+        want=no
+        got="$(awk -v k="$key" '$1 == k { print $2; exit }' <<< "$eff")"
+        if [[ "$key" == kbdinteractiveauthentication ]] &&
+            [[ "$(awk '$1 == "authenticationmethods" { print $2; exit }' <<< "$eff")" == "publickey,keyboard-interactive" ]]; then
+            continue
+        fi
+        [[ "$got" == "$want" ]] && continue
+        echo "[ERROR] sshd would use $key '$got', not '$want': an earlier setting wins (sshd keeps the first value it reads)."
+        echo "[ERROR] Find it with: grep -rniE '^[[:space:]]*$key' $SSHD_MAIN_CONFIG /etc/ssh/sshd_config.d/"
+        echo "[ERROR] ($SSHD_MAIN_CONFIG itself can set it before its Include line.) Remove or change that line, then re-run."
+        return 1
+    done
+}
+
+# Undo everything this run wrote. Called before any reload, so sshd is never
+# told to use a config that failed.
+revert_run() {
+    revert_crypto_conf
+    restore_file "$AUTH_CONF" "$AUTH_PREVIOUS"
+    [[ "$HARDENING_CHANGED" == true ]] && restore_file "$HARDENING_CONF" "$HARDENING_PREVIOUS"
+    return 0
 }
 
 # Reports RSA and DSA keys in root's and every home's authorized_keys. RSA
@@ -178,8 +260,8 @@ audit_authorized_keys() {
 # Removes the crypto lines that older versions of this script wrote into
 # 99-hardening.conf (10-dockerhosting-crypto.conf replaces them). Only the
 # exact generated lines are removed; anything hand-edited is left in place.
-LEGACY_CHANGED=false
-LEGACY_PREVIOUS=""
+HARDENING_CHANGED=false
+HARDENING_PREVIOUS=""
 strip_legacy_crypto_lines() {
     [[ -f "$HARDENING_CONF" ]] || return 0
     grep -qxF "KexAlgorithms curve25519-sha256,curve25519-sha256@libssh.org,diffie-hellman-group16-sha512,diffie-hellman-group18-sha512,diffie-hellman-group-exchange-sha256" \
@@ -188,7 +270,7 @@ strip_legacy_crypto_lines() {
             echo "[WARN] $HARDENING_CONF sets its own crypto lines; $CRYPTO_CONF overrides them (sshd keeps the first value)"
         return 0
     }
-    LEGACY_PREVIOUS="$(cat "$HARDENING_CONF")"
+    HARDENING_PREVIOUS="$(cat "$HARDENING_CONF")"
     grep -vxF \
         -e "# Only use strong ciphers, MACs, and key exchange algorithms" \
         -e "Ciphers $CIPHERS" \
@@ -198,26 +280,31 @@ strip_legacy_crypto_lines() {
         sed 's|^# Cryptography$|# Cryptography: see 10-dockerhosting-crypto.conf|' > "$HARDENING_CONF.tmp"
     mv "$HARDENING_CONF.tmp" "$HARDENING_CONF"
     chmod 644 "$HARDENING_CONF"
-    LEGACY_CHANGED=true
+    HARDENING_CHANGED=true
     echo "[INFO] Moved the crypto settings out of $HARDENING_CONF into $CRYPTO_CONF"
 }
 
 ensure_ed25519_host_key
 write_crypto_conf
+write_auth_conf
 audit_authorized_keys
 
 if [[ "$FORCE" == false ]] && [[ -f "$HARDENING_CONF" ]]; then
     strip_legacy_crypto_lines
-    if [[ "$CRYPTO_CHANGED" == true || "$LEGACY_CHANGED" == true ]]; then
-        if sshd -t; then
-            systemctl reload sshd
-            echo "[INFO] SSH cryptography updated in place (post-quantum key exchange, Ed25519 first)"
-        else
-            echo "[ERROR] SSH configuration test failed — reverting the cryptography update"
-            revert_crypto_conf
-            [[ "$LEGACY_CHANGED" == true ]] && printf '%s\n' "$LEGACY_PREVIOUS" > "$HARDENING_CONF"
-            exit 1
-        fi
+    # Checked on every run, changed or not: a host that is still overridden must say so.
+    if ! sshd -t -f "$SSHD_MAIN_CONFIG"; then
+        echo "[ERROR] SSH configuration test failed — reverting this run's changes"
+        revert_run
+        exit 1
+    fi
+    if ! check_effective_policy; then
+        echo "[ERROR] Reverting this run's changes; sshd was not reloaded"
+        revert_run
+        exit 1
+    fi
+    if [[ "$CRYPTO_CHANGED" == true || "$AUTH_CHANGED" == true || "$HARDENING_CHANGED" == true ]]; then
+        systemctl reload sshd
+        echo "[INFO] SSH updated in place (login policy first; post-quantum key exchange, Ed25519 first)"
     fi
     echo "[INFO] SSH already hardened ($HARDENING_CONF exists) — skipping the rest (use --force to reconfigure)"
     exit 0
@@ -232,7 +319,11 @@ fi
 # Create hardening configuration in drop-in directory
 mkdir -p /etc/ssh/sshd_config.d
 
-cat > /etc/ssh/sshd_config.d/99-hardening.conf << 'EOF'
+if [[ -f "$HARDENING_CONF" ]]; then
+    HARDENING_PREVIOUS="$(cat "$HARDENING_CONF")"
+fi
+HARDENING_CHANGED=true
+cat > "$HARDENING_CONF" << 'EOF'
 # SSH Hardening Configuration
 # Generated by dockerHosting security hardening
 
@@ -302,13 +393,20 @@ echo "[INFO] Created SSH banner: /etc/ssh/banner.txt"
 
 # Test SSH configuration before applying
 echo "[INFO] Testing SSH configuration..."
-if sshd -t; then
+if sshd -t -f "$SSHD_MAIN_CONFIG"; then
     echo "[INFO] SSH configuration test passed"
 else
     echo "[ERROR] SSH configuration test failed!"
     echo "[ERROR] Reverting changes..."
-    rm -f /etc/ssh/sshd_config.d/99-hardening.conf
-    revert_crypto_conf
+    revert_run
+    exit 1
+fi
+
+if check_effective_policy; then
+    echo "[INFO] Effective login policy verified: keys only, no root login"
+else
+    echo "[ERROR] Reverting changes; sshd was not reloaded"
+    revert_run
     exit 1
 fi
 
@@ -387,7 +485,9 @@ echo "  - Maximum 3 authentication attempts"
 echo "  - Session timeout: 5 minutes of inactivity"
 echo "  - fail2ban: 3 failed attempts = 1 hour ban"
 echo ""
-echo "[INFO] To allow password authentication for specific users, add to /etc/ssh/sshd_config.d/99-hardening.conf:"
+echo "[INFO] To allow password authentication for specific users, create"
+echo "[INFO] /etc/ssh/sshd_config.d/99-password-users.conf (its own file, so a re-run keeps it and the"
+echo "[INFO] Match block ends with the file instead of swallowing later settings):"
 echo "  Match User username"
 echo "  PasswordAuthentication yes"
 echo ""

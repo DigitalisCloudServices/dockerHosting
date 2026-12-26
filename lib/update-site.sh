@@ -25,6 +25,11 @@
 #   --skip-artifact-download      Use cached artifacts; skip GCS (combine with --force to restart)
 #   --force                       Force-recreate all containers even if up to date
 #   --dry-run                     Report staleness but make no changes
+#   --allow-downgrade             Accept artifacts older than the installed ones (rollback).
+#                                 Every other check still applies.
+#
+# What must be signed and encrypted is decided by this host, not by the channel:
+# see lib/artifact-policy.sh and "Host artifact policy" in the README.
 #
 # Blue/green (VelaAir F2040, opt-in): with BLUE_GREEN_ENABLED=true in .env and
 # infra/scripts/deploy-blue-green.sh present, services labelled
@@ -33,11 +38,19 @@
 
 set -euo pipefail
 
+# The working directory is the site directory, which can belong to the site user:
+# never import Python modules from it.
+export PYTHONSAFEPATH=1
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # ── GCS helpers ───────────────────────────────────────────────────────────────
 # shellcheck source=gcs.sh
 source "${SCRIPT_DIR}/gcs.sh"
+# shellcheck source=env-file.sh
+source "${SCRIPT_DIR}/env-file.sh"
+# shellcheck source=artifact-policy.sh
+source "${SCRIPT_DIR}/artifact-policy.sh"
 # shellcheck source=update-site-bluegreen.sh
 source "${SCRIPT_DIR}/update-site-bluegreen.sh"
 # shellcheck source=update-site-gateway.sh
@@ -45,7 +58,7 @@ source "${SCRIPT_DIR}/update-site-gateway.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
-PROJECT_DIR="${1:?Usage: $0 <deploy-dir> [--trigger bootstrap|update] [--pull-only] [--skip-artifact-download] [--force] [--dry-run] [--always-run-hooks]}"
+PROJECT_DIR="${1:?Usage: $0 <deploy-dir> [--trigger bootstrap|update] [--pull-only] [--skip-artifact-download] [--force] [--dry-run] [--always-run-hooks] [--allow-downgrade]}"
 shift
 
 TRIGGER="update"
@@ -54,6 +67,7 @@ SKIP_DOWNLOAD=false
 FORCE=false
 DRY_RUN=false
 ALWAYS_RUN_HOOKS=false
+ALLOW_DOWNGRADE=false
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -81,6 +95,10 @@ while [[ $# -gt 0 ]]; do
             ALWAYS_RUN_HOOKS=true
             shift
             ;;
+        --allow-downgrade)
+            ALLOW_DOWNGRADE=true
+            shift
+            ;;
         *)
             echo "ERROR: unknown option: $1" >&2
             exit 1
@@ -91,7 +109,6 @@ done
 # ── Paths ─────────────────────────────────────────────────────────────────────
 
 ARTIFACT_CACHE="${PROJECT_DIR}/artifact-cache"
-DECRYPT_SH="${SCRIPT_DIR}/decrypt.sh"
 DOTENV="${PROJECT_DIR}/.env"
 GCS_KEY_FILE="${PROJECT_DIR}/secrets/gcs_service_account.json"
 # shellcheck disable=SC2034 # used by lib/update-site-bluegreen.sh
@@ -179,19 +196,15 @@ _dotenv_get() {
     grep -E "^${key}=" "${DOTENV}" | tail -1 | cut -d= -f2- | tr -d '"' || true
 }
 
-_dotenv_set() {
-    local key="$1" value="$2"
-    if grep -qE "^${key}=" "${DOTENV}" 2> /dev/null; then
-        sed -i "s|^${key}=.*|${key}=${value}|" "${DOTENV}"
-    else
-        echo "${key}=${value}" >> "${DOTENV}"
-    fi
-}
+_dotenv_set() { _env_file_set "${DOTENV}" "$1" "$2"; }
+
+# Print the .env key that holds <suffix> for artifact <name>: api GIT_HASH → API_GIT_HASH.
+_artifact_key() { printf '%s_%s' "$(tr '[:lower:]' '[:upper:]' <<< "$1")" "$2"; }
 
 # ── Validate environment ──────────────────────────────────────────────────────
 
 [[ -f "${DOTENV}" ]] || _fail ".env not found at ${DOTENV}"
-[[ -f "${DECRYPT_SH}" ]] || _fail "decrypt.sh not found at ${DECRYPT_SH}"
+[[ -f "${SCRIPT_DIR}/decrypt.sh" ]] || _fail "decrypt.sh not found at ${SCRIPT_DIR}/decrypt.sh"
 [[ -f "${GCS_KEY_FILE}" ]] || _fail "GCS service account key not found at ${GCS_KEY_FILE}"
 
 GCS_BUCKET="$(_dotenv_get GCS_BUCKET)"
@@ -249,7 +262,8 @@ for h in json.load(sys.stdin):
 ARTIFACT_NAMES=()
 ARTIFACT_FILES=()
 ARTIFACT_HASHES=()
-ARTIFACT_STORAGE_CONFIGS=()
+ARTIFACT_TYPES=()
+ARTIFACT_LOCATIONS=()
 ARTIFACT_SIGNED=()
 ARTIFACT_ENCRYPTED=()
 ARTIFACT_TARGET_DIRS=()
@@ -264,66 +278,32 @@ if [[ "${SKIP_DOWNLOAD}" != "true" ]]; then
         -H "Authorization: Bearer ${GCS_TOKEN}" \
         "$(_gcs_https_url "${CHANNEL_URL}")")"
 
-    # Parse new structured infra metadata
-    CHANNEL_INFRA_HASH="$(echo "${CHANNEL_META}" | python3 -c "import json,sys; print(json.load(sys.stdin)['infra']['git_hash'])")"
-    CHANNEL_INFRA_SIGNED="$(echo "${CHANNEL_META}" | python3 -c "import json,sys; print(json.load(sys.stdin)['infra'].get('signed', True))" | tr '[:upper:]' '[:lower:]')"
-    CHANNEL_INFRA_ENCRYPTED="$(echo "${CHANNEL_META}" | python3 -c "import json,sys; print(json.load(sys.stdin)['infra'].get('encrypted', True))" | tr '[:upper:]' '[:lower:]')"
-    CHANNEL_INFRA_STORAGE="$(echo "${CHANNEL_META}" | python3 -c "import json,sys; d=json.load(sys.stdin)['infra']; print(json.dumps({k:v for k,v in d.items() if k in ('type','bucket','path','directory','url')}))")"
-
-    # Extract filename from storage config
-    CHANNEL_INFRA_ARTIFACT="$(
-        python3 - "${CHANNEL_INFRA_STORAGE}" << 'PYEOF'
-import json, sys, os
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
-if storage_type == 'local':
-    dir_path = storage['directory'].rstrip('/')
-    print(os.path.basename(dir_path))
-elif storage_type == 'gcs':
-    if 'path' in storage:
-        print(os.path.basename(storage['path']))
-    else:
-        sys.exit("GCS storage requires 'path' field")
-elif storage_type in ('http', 'https'):
-    print(os.path.basename(storage['url']))
-PYEOF
-    )"
-
-    # Parse artifacts array
-    readarray -t ARTIFACT_NAMES < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(a['name']) for a in json.load(sys.stdin).get('artifacts',[])]")
-    readarray -t ARTIFACT_HASHES < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(a['git_hash']) for a in json.load(sys.stdin).get('artifacts',[])]")
-    readarray -t ARTIFACT_SIGNED < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(str(a.get('signed', True)).lower()) for a in json.load(sys.stdin).get('artifacts',[])]")
-    readarray -t ARTIFACT_ENCRYPTED < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(str(a.get('encrypted', True)).lower()) for a in json.load(sys.stdin).get('artifacts',[])]")
-    readarray -t ARTIFACT_STORAGE_CONFIGS < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(json.dumps({k:v for k,v in a.items() if k in ('type','bucket','path','directory','url')})) for a in json.load(sys.stdin).get('artifacts',[])]")
-    readarray -t ARTIFACT_TARGET_DIRS < <(echo "${CHANNEL_META}" | python3 -c "import json,sys; [print(a.get('target_dir', '')) for a in json.load(sys.stdin).get('artifacts',[])]")
-
-    # Extract filenames from storage configs
-    for _storage in "${ARTIFACT_STORAGE_CONFIGS[@]}"; do
-        _filename="$(
-            python3 - "${_storage}" << 'PYEOF'
-import json, sys, os
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
-if storage_type == 'local':
-    dir_path = storage['directory'].rstrip('/')
-    print(os.path.basename(dir_path))
-elif storage_type == 'gcs':
-    if 'path' in storage:
-        print(os.path.basename(storage['path']))
-    else:
-        sys.exit("GCS storage requires 'path' field")
-elif storage_type in ('http', 'https'):
-    print(os.path.basename(storage['url']))
-PYEOF
-        )"
-        ARTIFACT_FILES+=("${_filename}")
-    done
-
-    [[ -n "${CHANNEL_INFRA_ARTIFACT}" ]] ||
-        _fail "channel metadata is missing infra — trigger a new CI build and re-run."
+    # Every value below is checked by _channel_parse; nothing else reads CHANNEL_META.
+    _channel_rows="$(_channel_parse <<< "${CHANNEL_META}")" ||
+        _fail "The channel metadata at ${CHANNEL_URL} is not usable — nothing was changed"
+    while IFS=$'\x1f' read -r _name _hash _signed _encrypted _type _file _location _target; do
+        if [[ "${_name}" == "infra" ]]; then
+            CHANNEL_INFRA_HASH="${_hash}"
+            CHANNEL_INFRA_SIGNED="${_signed}"
+            CHANNEL_INFRA_ENCRYPTED="${_encrypted}"
+            CHANNEL_INFRA_TYPE="${_type}"
+            CHANNEL_INFRA_ARTIFACT="${_file}"
+            CHANNEL_INFRA_LOCATION="${_location}"
+            continue
+        fi
+        ARTIFACT_NAMES+=("${_name}")
+        ARTIFACT_HASHES+=("${_hash}")
+        ARTIFACT_SIGNED+=("${_signed}")
+        ARTIFACT_ENCRYPTED+=("${_encrypted}")
+        ARTIFACT_TYPES+=("${_type}")
+        ARTIFACT_FILES+=("${_file}")
+        ARTIFACT_LOCATIONS+=("${_location}")
+        ARTIFACT_TARGET_DIRS+=("${_target}")
+    done <<< "${_channel_rows}"
 
     _log "Channel: infra=${CHANNEL_INFRA_HASH:0:12} (signed=${CHANNEL_INFRA_SIGNED}, encrypted=${CHANNEL_INFRA_ENCRYPTED})  artifacts=(${ARTIFACT_NAMES[*]:-none})"
 else
+    CHANNEL_INFRA_TYPE="cached"
     CHANNEL_INFRA_HASH="$(_dotenv_get INFRA_HASH || echo '')"
     CHANNEL_INFRA_SIGNED="$(_dotenv_get INFRA_SIGNED || echo 'true')"
     CHANNEL_INFRA_ENCRYPTED="$(_dotenv_get INFRA_ENCRYPTED || echo 'true')"
@@ -332,10 +312,14 @@ else
     if [[ -n "${_names_csv}" ]]; then
         IFS=',' read -ra ARTIFACT_NAMES <<< "${_names_csv}"
         for _n in "${ARTIFACT_NAMES[@]}"; do
-            ARTIFACT_HASHES+=("$(_dotenv_get "${_n^^}_GIT_HASH" || echo '')")
-            ARTIFACT_SIGNED+=("$(_dotenv_get "${_n^^}_SIGNED" || echo 'true')")
-            ARTIFACT_ENCRYPTED+=("$(_dotenv_get "${_n^^}_ENCRYPTED" || echo 'true')")
-            ARTIFACT_TARGET_DIRS+=("$(_dotenv_get "${_n^^}_TARGET_DIR" || echo '')")
+            [[ "${_n}" =~ ^[a-z][a-z0-9_-]*$ ]] || _fail "ARTIFACT_NAMES in ${DOTENV} holds an invalid name: ${_n}"
+            _type=cached
+            [[ ! -L "${ARTIFACT_CACHE}/${_n}" ]] || _type=local
+            ARTIFACT_TYPES+=("${_type}")
+            ARTIFACT_HASHES+=("$(_dotenv_get "$(_artifact_key "${_n}" GIT_HASH)" || echo '')")
+            ARTIFACT_SIGNED+=("$(_dotenv_get "$(_artifact_key "${_n}" SIGNED)" || echo 'true')")
+            ARTIFACT_ENCRYPTED+=("$(_dotenv_get "$(_artifact_key "${_n}" ENCRYPTED)" || echo 'true')")
+            ARTIFACT_TARGET_DIRS+=("$(_dotenv_get "$(_artifact_key "${_n}" TARGET_DIR)" || echo '')")
         done
     fi
     _log "Skip-download mode: using pinned data from .env"
@@ -355,7 +339,7 @@ else
     _log "Infra:  running=${_running_infra:0:12}  channel=${CHANNEL_INFRA_HASH:0:12}  stale=${INFRA_STALE}"
 
     for _i in "${!ARTIFACT_NAMES[@]}"; do
-        _running="$(_dotenv_get "${ARTIFACT_NAMES[$_i]^^}_GIT_HASH" || echo '')"
+        _running="$(_dotenv_get "$(_artifact_key "${ARTIFACT_NAMES[$_i]}" GIT_HASH)" || echo '')"
         _stale=false
         [[ "${_running}" != "${ARTIFACT_HASHES[$_i]}" ]] && _stale=true
         ARTIFACT_STALE+=("${_stale}")
@@ -411,6 +395,29 @@ if [[ "${_any_stale}" == "false" && "${ALWAYS_RUN_HOOKS}" == "true" && "${_force
     exit 0
 fi
 
+# ── Host policy ───────────────────────────────────────────────────────────────
+
+# Check every stale artifact before the first download, so that a refusal changes nothing. This
+# covers --skip-artifact-download too, with the flags recorded in .env (absent means true).
+_policy_preflight() {
+    local i ok=true secrets="${PROJECT_DIR}/secrets"
+    _artifact_policy_load "${PROJECT_DIR}" || return 1
+    if [[ "${INFRA_STALE}" == "true" && -n "${CHANNEL_INFRA_ARTIFACT}" ]]; then
+        _artifact_policy_check infra "${CHANNEL_INFRA_TYPE}" "${CHANNEL_INFRA_SIGNED:-true}" \
+            "${CHANNEL_INFRA_ENCRYPTED:-true}" "${secrets}" || ok=false
+    fi
+    for i in "${!ARTIFACT_NAMES[@]}"; do
+        [[ "${ARTIFACT_STALE[$i]}" == "true" ]] || continue
+        _artifact_policy_check "${ARTIFACT_NAMES[$i]}" "${ARTIFACT_TYPES[$i]}" "${ARTIFACT_SIGNED[$i]:-true}" \
+            "${ARTIFACT_ENCRYPTED[$i]:-true}" "${secrets}" || ok=false
+        if [[ "${SKIP_DOWNLOAD}" != "true" && -n "${ARTIFACT_TARGET_DIRS[$i]}" ]]; then
+            _artifact_extract_path "${PROJECT_DIR}" "${ARTIFACT_TARGET_DIRS[$i]}" > /dev/null || ok=false
+        fi
+    done
+    [[ "${ok}" == "true" ]]
+}
+_policy_preflight || _fail "Refused by this host's artifact policy — nothing was changed"
+
 if [[ "${DRY_RUN}" == "true" ]]; then
     _stale_names=()
     [[ "${INFRA_STALE}" == "true" ]] && _stale_names+=(infra)
@@ -430,175 +437,68 @@ _bluegreen_fingerprint_save
 
 mkdir -p "${ARTIFACT_CACHE}"
 
+# Download one artifact, verify it and put the plain archive in artifact-cache/<file>.
+# Nothing outside artifact-cache changes. There is no cache hit: a cached archive has no
+# signature left to check, and the channel chooses the file name.
 _download_artifact() {
-    local type="$1" storage_json="$2" signed="$3" encrypted="$4"
+    local role="$1" type="$2" hash="$3" signed="$4" encrypted="$5" file="$6" location="$7"
+    local dest="${ARTIFACT_CACHE}/${file}" tmp="${ARTIFACT_CACHE}/.${role}.download" headers=()
 
-    # Check if this is a local directory
-    local is_local
-    is_local="$(
-        python3 - "${storage_json}" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-print("true" if storage.get('type') == 'local' and 'directory' in storage else "false")
-PYEOF
-    )"
-
-    if [[ "${is_local}" == "true" ]]; then
-        # Local directory mode - create symlink in cache
-        local local_dir
-        local_dir="$(
-            python3 - "${storage_json}" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-print(storage['directory'])
-PYEOF
-        )"
-
-        local artifact_basename
-        artifact_basename="$(
-            python3 - "${storage_json}" << 'PYEOF'
-import json, sys, os
-storage = json.loads(sys.argv[1])
-print(os.path.basename(storage['directory'].rstrip('/')))
-PYEOF
-        )"
-
-        local symlink="${ARTIFACT_CACHE}/${type}"
-
-        _log "${type}: using local directory ${local_dir}"
-
-        if [[ ! -d "${local_dir}" ]]; then
-            _fail "${type}: local directory does not exist: ${local_dir}"
-        fi
-
-        # Create or update symlink
-        rm -f "${symlink}"
-        ln -sf "${local_dir}" "${symlink}"
-
-        _log "${type}: symlinked ${symlink} -> ${local_dir}"
+    if [[ "${type}" == "local" ]]; then
+        [[ -d "${location}" ]] || _fail "${role}: local directory does not exist: ${location}"
         return 0
     fi
 
-    # Construct download URL from storage config
-    local download_url
-    download_url="$(
-        python3 - "${storage_json}" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
+    _log "${role}: downloading ${file} (signed=${signed}, encrypted=${encrypted})"
+    # The bucket token must not reach a host that the channel names.
+    [[ "${location}" != https://storage.googleapis.com/* ]] || headers=(-H "Authorization: Bearer ${GCS_TOKEN}")
+    curl -fsSL --retry 3 --retry-delay 5 ${headers[@]+"${headers[@]}"} -o "${tmp}" "${location}" ||
+        _fail "${role}: download failed: ${location}"
 
-if storage_type == 'gcs':
-    bucket = storage['bucket'].lstrip('gs://')
-    if 'path' in storage:
-        path = storage['path']
-    else:
-        sys.exit("GCS storage requires 'path' field")
-    print(f"https://storage.googleapis.com/{bucket}/{path}")
-elif storage_type in ('http', 'https'):
-    print(storage['url'])
-else:
-    sys.exit(f"Unsupported storage type: {storage_type}")
-PYEOF
-    )"
+    _log "${role}: verifying ${file}..."
+    _artifact_verify "${PROJECT_DIR}" "${role}" "${hash}" "${signed}" "${encrypted}" \
+        "${tmp}" "${tmp}.verified" "${ALLOW_DOWNGRADE}" || {
+        rm -f "${tmp}" "${tmp}.verified"
+        _fail "${role}: ${file} was not accepted — no artifact was installed"
+    }
+    rm -f "${tmp}"
 
-    # Extract filename from storage config
-    local artifact_basename
-    artifact_basename="$(
-        python3 - "${storage_json}" << 'PYEOF'
-import json, sys, os
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
-
-if storage_type == 'gcs':
-    if 'path' in storage:
-        print(os.path.basename(storage['path']))
-    else:
-        sys.exit("GCS storage requires 'path' field")
-elif storage_type in ('http', 'https'):
-    print(os.path.basename(storage['url']))
-PYEOF
-    )"
-
-    local dest="${ARTIFACT_CACHE}/${artifact_basename}"
-    local stable="${ARTIFACT_CACHE}/${type}.tar.gz"
-
-    _log "${type}: downloading ${artifact_basename} (signed=${signed}, encrypted=${encrypted})"
-
-    # Docker creates a directory at the bind-mount path if the file doesn't
-    # exist when the container starts. Remove it so the download can proceed.
+    # Docker creates a directory at a bind-mount path that has no file yet.
     if [[ -d "${dest}" ]]; then
-        _warn "${type}: removing directory at cache path (Docker created it before artifact existed): ${dest}"
+        _warn "${role}: removing directory at cache path (Docker created it before artifact existed): ${dest}"
         rm -rf "${dest}"
     fi
+    mv -f "${tmp}.verified" "${dest}"
+    chmod 444 "${dest}"
 
-    if [[ -f "${dest}" ]]; then
-        _log "${type}: cache hit — ${artifact_basename}"
-    else
-        _log "${type}: downloading ${artifact_basename}..."
-        local download_tmp="${dest}.download"
+    # Prune old cached versions (keep 3 per artifact)
+    # shellcheck disable=SC2012 # names are checked by _channel_parse
+    ls -1t "${ARTIFACT_CACHE}/${role}"-*.tar.gz 2> /dev/null |
+        tail -n +4 | xargs rm -f 2> /dev/null || true
+}
 
-        curl -fsSL --retry 3 --retry-delay 5 \
-            -H "Authorization: Bearer ${GCS_TOKEN}" \
-            -o "${download_tmp}" \
-            "${download_url}"
-
-        _log "${type}: verifying and decrypting ${artifact_basename}..."
-        local pub_key_file="${PROJECT_DIR}/secrets/artifact_signing_public_key.pem"
-        local aes_key_file="${PROJECT_DIR}/secrets/artifact_aes_key.txt"
-
-        if [[ "${encrypted}" == "true" && "${signed}" == "true" ]]; then
-            if [[ -f "${pub_key_file}" && -f "${aes_key_file}" ]]; then
-                ARTIFACT_SIGNING_PUBLIC_KEY="$(cat "${pub_key_file}")" \
-                ARTIFACT_AES_KEY="$(cat "${aes_key_file}")" \
-                SKIP_ENCRYPTION=false \
-                SKIP_SIGNATURE=false \
-                    bash "${DECRYPT_SH}" --bundle "${download_tmp}" --out-tar "${dest}"
-            else
-                _fail "${type}: artifact requires encryption and signing but keys not found"
-            fi
-        elif [[ "${encrypted}" == "true" ]]; then
-            if [[ -f "${aes_key_file}" ]]; then
-                ARTIFACT_AES_KEY="$(cat "${aes_key_file}")" \
-                SKIP_ENCRYPTION=false \
-                SKIP_SIGNATURE=true \
-                    bash "${DECRYPT_SH}" --bundle "${download_tmp}" --out-tar "${dest}"
-            else
-                _fail "${type}: artifact requires encryption but AES key not found"
-            fi
-        elif [[ "${signed}" == "true" ]]; then
-            if [[ -f "${pub_key_file}" ]]; then
-                ARTIFACT_SIGNING_PUBLIC_KEY="$(cat "${pub_key_file}")" \
-                SKIP_ENCRYPTION=true \
-                SKIP_SIGNATURE=false \
-                    bash "${DECRYPT_SH}" --bundle "${download_tmp}" --out-tar "${dest}"
-            else
-                _fail "${type}: artifact requires signing but public key not found"
-            fi
-        else
-            SKIP_ENCRYPTION=true SKIP_SIGNATURE=true \
-                bash "${DECRYPT_SH}" --bundle "${download_tmp}" --out-tar "${dest}"
-        fi
-
-        rm -f "${download_tmp}"
-        chmod 444 "${dest}"
-
-        # Prune old cached versions (keep 3 per type)
-        ls -1t "${ARTIFACT_CACHE}/${type}"-*.tar.gz 2> /dev/null |
-            tail -n +4 | xargs rm -f 2> /dev/null || true
+# Make a verified archive the current one: artifact-cache/<name>.tar.gz, which containers
+# bind-mount and --skip-artifact-download uses. A local directory is linked instead.
+_publish_artifact() {
+    local role="$1" type="$2" file="$3" location="$4"
+    local link="${ARTIFACT_CACHE}/${role}" stable="${ARTIFACT_CACHE}/${role}.tar.gz"
+    [[ ! -L "${link}" ]] || rm -f "${link}"
+    if [[ "${type}" == "local" ]]; then
+        ln -s "${location}" "${link}"
+        _log "${role}: symlinked ${link} -> ${location}"
+        return 0
     fi
 
     # Docker may have created a directory at the stable path too (same race condition).
     if [[ -d "${stable}" ]]; then
-        _warn "${type}: removing directory at stable path (Docker created it): ${stable}"
+        _warn "${role}: removing directory at stable path (Docker created it): ${stable}"
         rm -rf "${stable}"
     fi
-
-    # Atomically update the stable cache path (used by --skip-artifact-download and legacy)
     local stable_tmp="${stable}.tmp.$$"
-    cp "${dest}" "${stable_tmp}"
-    mv "${stable_tmp}" "${stable}"
+    cp "${ARTIFACT_CACHE}/${file}" "${stable_tmp}"
+    mv -f "${stable_tmp}" "${stable}"
     chmod 444 "${stable}"
-    _log "${type}: cache path updated → ${stable}"
+    _log "${role}: cache path updated → ${stable}"
 }
 
 _write_to_artifact_volume() {
@@ -628,11 +528,7 @@ _extract_to_directory() {
     local target_dir="$2"
     local stable="${ARTIFACT_CACHE}/${type}.tar.gz"
 
-    # Strip leading/trailing slashes and ensure relative path
-    target_dir="${target_dir#/}"
-    target_dir="${target_dir%/}"
-
-    local extract_path="${PROJECT_DIR}/${target_dir}"
+    local extract_path
 
     if [[ -d "${stable}" ]]; then
         _warn "${type}: removing directory at stable path (Docker created it): ${stable}"
@@ -640,24 +536,42 @@ _extract_to_directory() {
     fi
     [[ -f "${stable}" ]] || _fail "${type}: stable artifact not found at ${stable}"
 
+    extract_path="$(_artifact_extract_path "${PROJECT_DIR}" "${target_dir}" "${stable}")" ||
+        _fail "${type}: not extracted"
     _log "${type}: extracting to ${extract_path}..."
     mkdir -p "${extract_path}"
     tar -xzf "${stable}" -C "${extract_path}"
-    _log "${type}: extracted to ${target_dir}/"
+    _log "${type}: extracted to ${extract_path}/"
 }
 
 if [[ "${SKIP_DOWNLOAD}" != "true" ]]; then
-    [[ "${INFRA_STALE}" == "true" ]] && _download_artifact infra "${CHANNEL_INFRA_STORAGE}" "${CHANNEL_INFRA_SIGNED}" "${CHANNEL_INFRA_ENCRYPTED}"
+    # Verify everything first: one refused artifact must leave the whole release uninstalled.
+    if [[ "${INFRA_STALE}" == "true" ]]; then
+        _download_artifact infra "${CHANNEL_INFRA_TYPE}" "${CHANNEL_INFRA_HASH}" "${CHANNEL_INFRA_SIGNED}" \
+            "${CHANNEL_INFRA_ENCRYPTED}" "${CHANNEL_INFRA_ARTIFACT}" "${CHANNEL_INFRA_LOCATION}"
+    fi
     for _i in "${!ARTIFACT_NAMES[@]}"; do
-        if [[ "${ARTIFACT_STALE[$_i]:-false}" == "true" ]]; then
-            _download_artifact "${ARTIFACT_NAMES[$_i]}" "${ARTIFACT_STORAGE_CONFIGS[$_i]}" "${ARTIFACT_SIGNED[$_i]}" "${ARTIFACT_ENCRYPTED[$_i]}"
+        [[ "${ARTIFACT_STALE[$_i]}" == "true" ]] || continue
+        _download_artifact "${ARTIFACT_NAMES[$_i]}" "${ARTIFACT_TYPES[$_i]}" "${ARTIFACT_HASHES[$_i]}" \
+            "${ARTIFACT_SIGNED[$_i]}" "${ARTIFACT_ENCRYPTED[$_i]}" "${ARTIFACT_FILES[$_i]}" "${ARTIFACT_LOCATIONS[$_i]}"
+        if [[ "${ARTIFACT_TYPES[$_i]}" != "local" && -n "${ARTIFACT_TARGET_DIRS[$_i]}" ]]; then
+            _artifact_extract_path "${PROJECT_DIR}" "${ARTIFACT_TARGET_DIRS[$_i]}" \
+                "${ARTIFACT_CACHE}/${ARTIFACT_FILES[$_i]}" > /dev/null || _fail "${ARTIFACT_NAMES[$_i]}: no artifact was installed"
+        fi
+    done
 
-            # Extract to directory if target_dir is specified, otherwise write to volume
-            if [[ -n "${ARTIFACT_TARGET_DIRS[$_i]:-}" ]]; then
-                _extract_to_directory "${ARTIFACT_NAMES[$_i]}" "${ARTIFACT_TARGET_DIRS[$_i]}"
-            else
-                _write_to_artifact_volume "${ARTIFACT_NAMES[$_i]}"
-            fi
+    if [[ "${INFRA_STALE}" == "true" ]]; then
+        _publish_artifact infra "${CHANNEL_INFRA_TYPE}" "${CHANNEL_INFRA_ARTIFACT}" "${CHANNEL_INFRA_LOCATION}"
+    fi
+    for _i in "${!ARTIFACT_NAMES[@]}"; do
+        [[ "${ARTIFACT_STALE[$_i]}" == "true" ]] || continue
+        _publish_artifact "${ARTIFACT_NAMES[$_i]}" "${ARTIFACT_TYPES[$_i]}" "${ARTIFACT_FILES[$_i]}" "${ARTIFACT_LOCATIONS[$_i]}"
+        [[ "${ARTIFACT_TYPES[$_i]}" != "local" ]] || continue
+        # Extract to directory if target_dir is specified, otherwise write to volume
+        if [[ -n "${ARTIFACT_TARGET_DIRS[$_i]}" ]]; then
+            _extract_to_directory "${ARTIFACT_NAMES[$_i]}" "${ARTIFACT_TARGET_DIRS[$_i]}"
+        else
+            _write_to_artifact_volume "${ARTIFACT_NAMES[$_i]}"
         fi
     done
 else
@@ -665,7 +579,7 @@ else
     if [[ "${FORCE}" == "true" ]]; then
         for _i in "${!ARTIFACT_NAMES[@]}"; do
             # Only write to volume if no target_dir (volumes only)
-            if [[ -z "${ARTIFACT_TARGET_DIRS[$_i]:-}" ]]; then
+            if [[ -z "${ARTIFACT_TARGET_DIRS[$_i]:-}" && "${ARTIFACT_TYPES[$_i]}" != "local" ]]; then
                 _write_to_artifact_volume "${ARTIFACT_NAMES[$_i]}"
             fi
         done
@@ -681,21 +595,27 @@ if [[ "${INFRA_STALE}" == "true" && -z "${CHANNEL_INFRA_ARTIFACT}" ]]; then
     _log "No infra artifact pinned (development mode) — skipping extraction"
 elif [[ "${INFRA_STALE}" == "true" ]]; then
     _log "Extracting infra artifact to ${PROJECT_DIR}..."
-    tar -xzf "${ARTIFACT_CACHE}/${CHANNEL_INFRA_ARTIFACT}" -C "${PROJECT_DIR}"
+    if [[ "${CHANNEL_INFRA_TYPE}" == "local" ]]; then
+        cp -r "${CHANNEL_INFRA_LOCATION}"/* "${PROJECT_DIR}/"
+    else
+        tar -xzf "${ARTIFACT_CACHE}/${CHANNEL_INFRA_ARTIFACT}" -C "${PROJECT_DIR}"
+    fi
     _dotenv_set INFRA_HASH "${CHANNEL_INFRA_HASH}"
     _dotenv_set INFRA_SIGNED "${CHANNEL_INFRA_SIGNED}"
     _dotenv_set INFRA_ENCRYPTED "${CHANNEL_INFRA_ENCRYPTED}"
     _dotenv_set INFRA_ARTIFACT "./artifact-cache/${CHANNEL_INFRA_ARTIFACT}"
+    if [[ "${SKIP_DOWNLOAD}" != "true" ]]; then _artifact_record "${PROJECT_DIR}" infra; fi
 fi
 
 # ── Update .env ───────────────────────────────────────────────────────────────
 
 for _i in "${!ARTIFACT_NAMES[@]}"; do
     if [[ "${ARTIFACT_STALE[$_i]:-false}" == "true" ]]; then
-        _dotenv_set "${ARTIFACT_NAMES[$_i]^^}_GIT_HASH" "${ARTIFACT_HASHES[$_i]}"
-        _dotenv_set "${ARTIFACT_NAMES[$_i]^^}_SIGNED" "${ARTIFACT_SIGNED[$_i]}"
-        _dotenv_set "${ARTIFACT_NAMES[$_i]^^}_ENCRYPTED" "${ARTIFACT_ENCRYPTED[$_i]}"
-        _dotenv_set "${ARTIFACT_NAMES[$_i]^^}_TARGET_DIR" "${ARTIFACT_TARGET_DIRS[$_i]:-}"
+        _dotenv_set "$(_artifact_key "${ARTIFACT_NAMES[$_i]}" GIT_HASH)" "${ARTIFACT_HASHES[$_i]}"
+        _dotenv_set "$(_artifact_key "${ARTIFACT_NAMES[$_i]}" SIGNED)" "${ARTIFACT_SIGNED[$_i]}"
+        _dotenv_set "$(_artifact_key "${ARTIFACT_NAMES[$_i]}" ENCRYPTED)" "${ARTIFACT_ENCRYPTED[$_i]}"
+        _dotenv_set "$(_artifact_key "${ARTIFACT_NAMES[$_i]}" TARGET_DIR)" "${ARTIFACT_TARGET_DIRS[$_i]:-}"
+        if [[ "${SKIP_DOWNLOAD}" != "true" ]]; then _artifact_record "${PROJECT_DIR}" "${ARTIFACT_NAMES[$_i]}"; fi
     fi
 done
 

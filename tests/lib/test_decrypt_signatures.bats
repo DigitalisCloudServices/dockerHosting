@@ -29,6 +29,7 @@ _need_mldsa() { [[ -f "$(_k ml.pub)" ]] || skip "OpenSSL here has no ML-DSA (nee
 
 # _sign_bundle <signers...>  — signers: rsa ecdsa mldsa. Prints the bundle path.
 # BAD_SHA384=1 writes a wrong payload_sha384; NO_SHA384=1 omits it.
+# CREATED_AT replaces the manifest's created_at (a JSON value).
 _sign_bundle() {
     local d="$BATS_TEST_TMPDIR/b$RANDOM" s sha256 sha384
     mkdir -p "$d/src" "$d/bundle"
@@ -40,8 +41,8 @@ _sign_bundle() {
     if [[ "${NO_SHA384:-}" == 1 ]]; then
         printf '{"git_hash":"abc123","payload_checksum":"%s","encryption":null}' "$sha256" > "$d/bundle/manifest.json"
     else
-        printf '{"git_hash":"abc123","payload_checksum":"%s","payload_sha384":"%s","encryption":null}' \
-            "$sha256" "$sha384" > "$d/bundle/manifest.json"
+        printf '{"type":"api","git_hash":"abc123","created_at":%s,"payload_checksum":"%s","payload_sha384":"%s","encryption":null}' \
+            "${CREATED_AT:-\"2026-12-20T10:00:00Z\"}" "$sha256" "$sha384" > "$d/bundle/manifest.json"
     fi
     for s in "$@"; do
         case "$s" in
@@ -146,4 +147,91 @@ _verify() {
     _verify "$(_sign_bundle ecdsa)" "$junk"
     [ "$status" -eq 1 ]
     [[ "$output" == *"holds no PEM public key"* ]]
+}
+
+# ── checks on the signed manifest ─────────────────────────────────────────────
+
+# _expect <bundle> <pubkey> [option...]
+_expect() {
+    local bundle="$1" key="$2"
+    shift 2
+    ARTIFACT_SIGNING_PUBLIC_KEY="$(cat "$key")" SKIP_SIGNATURE="${SKIP_SIG:-false}" SKIP_ENCRYPTION=true \
+        run bash "$DECRYPT" --bundle "$bundle" --out-tar "$BATS_TEST_TMPDIR/out.tar.gz" "$@"
+}
+
+@test "manifest: matching type, git_hash and an equal or older floor pass, and created_at is written" {
+    local b floor
+    b="$(_sign_bundle ecdsa)"
+    for floor in 2026-12-20T10:00:00Z 2025-01-01T00:00:00Z; do
+        _expect "$b" "$(_k ec.pub)" --expect-type api --expect-git-hash abc123 --min-created-at "$floor" \
+            --created-at-out "$BATS_TEST_TMPDIR/created"
+        [ "$status" -eq 0 ]
+        [ "$(cat "$BATS_TEST_TMPDIR/created")" = 2026-12-20T10:00:00Z ]
+        [ -f "$BATS_TEST_TMPDIR/out.tar.gz" ]
+    done
+}
+
+@test "manifest: an ML-DSA-87 signature is enough for the checks" {
+    _need_mldsa
+    _expect "$(_sign_bundle mldsa)" "$(_k ml.pub)" --expect-type infra
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"type='api', but 'infra'"* ]] || return 1
+    _expect "$(_sign_bundle mldsa)" "$(_k ml.pub)" --expect-type api
+    [ "$status" -eq 0 ]
+}
+
+@test "manifest: another type or git_hash exits 1 and writes nothing" {
+    local b
+    b="$(_sign_bundle ecdsa)"
+    _expect "$b" "$(_k ec.pub)" --expect-type infra --created-at-out "$BATS_TEST_TMPDIR/created"
+    [ "$status" -eq 1 ]
+    _expect "$b" "$(_k ec.pub)" --expect-git-hash abc1234 --created-at-out "$BATS_TEST_TMPDIR/created"
+    [ "$status" -eq 1 ]
+    [ ! -e "$BATS_TEST_TMPDIR/created" ]
+    [ ! -e "$BATS_TEST_TMPDIR/out.tar.gz" ]
+}
+
+@test "manifest: a bundle older than --min-created-at exits 4 and writes nothing, with --dry-run too" {
+    local b
+    b="$(_sign_bundle ecdsa)"
+    _expect "$b" "$(_k ec.pub)" --min-created-at 2026-12-20T10:00:01Z --created-at-out "$BATS_TEST_TMPDIR/created"
+    [ "$status" -eq 4 ]
+    [[ "$output" == *"downgrade refused"* ]] || return 1
+    _expect "$b" "$(_k ec.pub)" --min-created-at 2026-12-20T10:00:01Z --dry-run
+    [ "$status" -eq 4 ]
+    [ ! -e "$BATS_TEST_TMPDIR/created" ]
+    [ ! -e "$BATS_TEST_TMPDIR/out.tar.gz" ]
+}
+
+@test "manifest: a created_at that is missing or not a UTC time is refused" {
+    local value
+    for value in null 12 '""' '"2026-12-20"' '"9999"' '"2026-12-20T10:00:00+01:00"' '"2026-12-20T10:00:00Z\n"'; do
+        _expect "$(CREATED_AT="$value" _sign_bundle ecdsa)" "$(_k ec.pub)" --expect-type api
+        [ "$status" -eq 1 ] || { echo "accepted: $value"; return 1; }
+        [[ "$output" == *"no usable created_at"* ]] || return 1
+    done
+}
+
+@test "manifest: a floor that is not a UTC time is refused" {
+    _expect "$(_sign_bundle ecdsa)" "$(_k ec.pub)" --min-created-at yesterday
+    [ "$status" -eq 2 ]
+}
+
+@test "manifest: with only an RSA key the checks are skipped with a warning" {
+    _expect "$(_sign_bundle rsa)" "$(_k rsa.pub)" --expect-type infra --created-at-out "$BATS_TEST_TMPDIR/created"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"type, git_hash and age are NOT checked"* ]] || return 1
+    [ ! -e "$BATS_TEST_TMPDIR/created" ]
+}
+
+@test "manifest: the checks need signature verification and a value" {
+    SKIP_SIG=true _expect "$(_sign_bundle ecdsa)" "$(_k ec.pub)" --expect-type api
+    [ "$status" -eq 2 ]
+    local option
+    for option in --expect-type --expect-git-hash --min-created-at --created-at-out; do
+        _expect "$(_sign_bundle ecdsa)" "$(_k ec.pub)" "$option" ''
+        [ "$status" -eq 2 ]
+        _expect "$(_sign_bundle ecdsa)" "$(_k ec.pub)" "$option"
+        [ "$status" -eq 2 ]
+    done
 }

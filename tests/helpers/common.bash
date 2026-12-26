@@ -70,6 +70,16 @@ file_mode() {
     stat -c '%a' "$1" 2>/dev/null || stat -f '%Lp' "$1"
 }
 
+# seed_gcs_token SA_FILE — put a fresh entry in the GCS token cache, so that no
+# OAuth call is made. Needs setup_mocks: BSD stat has no `-c %Y`, so a mock adds it
+# there. Remove "$TOKEN_CACHE" in teardown.
+seed_gcs_token() {
+    TOKEN_CACHE="/tmp/.gcs_token_$(printf '%s' "$1" | md5sum | cut -c1-16)"
+    printf 'test-token' > "$TOKEN_CACHE"
+    stat -c %Y / > /dev/null 2>&1 ||
+        create_mock_with_body stat '[[ "$1 $2" != "-c %Y" ]] || exec date +%s; exec /usr/bin/stat "$@"'
+}
+
 # ── path helpers ──────────────────────────────────────────────────────────────
 
 # Sets up a minimal Traefik directory tree under BATS_TEST_TMPDIR
