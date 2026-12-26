@@ -421,3 +421,47 @@ UFW_MOCK
     [[ "$output" == *"entries from"* ]]
     [[ "$output" == *"FQDNs"* ]]
 }
+
+# ── host security events share the set ───────────────────────────────────────
+
+# _resolved: the names looked up so far, one per line.
+_resolved() { awk '{print $2}' "$GETENT_LOG" | sort -u | tr '\n' ' '; }
+
+@test "configure-observability-egress: a provider run keeps the security events' endpoint" {
+    echo "events.example.net" > "$OBS_ETC_DIR/security-events.egress"
+    run_script --provider=newrelic --force
+    [ "$status" -eq 0 ]
+    [ "$(_resolved)" = "events.example.net example-api.example.com other-api.example.com " ]
+}
+
+@test "configure-observability-egress: security events alone need no provider" {
+    echo "events.example.net" > "$OBS_ETC_DIR/security-events.egress"
+    run_script --provider=security-events
+    [ "$status" -eq 0 ]
+    [ "$(_resolved)" = "events.example.net " ]
+}
+
+# _refresh: runs the installed refresh helper with its fixed paths pointed at the test's.
+_refresh() {
+    sed -e "s|/etc/observability|$OBS_ETC_DIR|" -e "s|/opt/dockerHosting/templates|$TEMPLATE_DIR|" \
+        "$SBIN_DIR/observability-egress-refresh" > "$BATS_TEST_TMPDIR/refresh"
+    : > "$GETENT_LOG"
+    run bash "$BATS_TEST_TMPDIR/refresh"
+}
+
+@test "configure-observability-egress: the refresh covers the provider, the security events, or both" {
+    run_script --provider=newrelic
+    _refresh
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"no egress list configured"* ]]
+
+    echo "events.example.net" > "$OBS_ETC_DIR/security-events.egress"
+    _refresh
+    [ "$status" -eq 0 ]
+    [ "$(_resolved)" = "events.example.net " ]
+
+    echo newrelic > "$OBS_ETC_DIR/provider"
+    _refresh
+    [ "$status" -eq 0 ]
+    [ "$(_resolved)" = "events.example.net example-api.example.com other-api.example.com " ]
+}

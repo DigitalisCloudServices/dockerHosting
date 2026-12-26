@@ -58,7 +58,7 @@ OPTIONS
                                 fstab, packages, docker, traefik, firewall, kernel,
                                 ntp, audit, auto-updates, harden-docker, apparmor,
                                 pam, aide, shm, fail2ban, email, bootloader, usb,
-                                ssh, mfa, observability
+                                ssh, mfa, observability, security-events
                                 (fstab always runs; it changes nothing once done)
   --userns-remap=yes|no       Answer the Docker user-namespace remapping prompt
                                 up front. Use 'no' for stacks that need host
@@ -125,6 +125,11 @@ UNATTENDED RUNS
     DH_USERNS_REMAP            as --userns-remap= (yes|no)
     DH_OBSERVABILITY, DH_OBSERVABILITY_ENDPOINT, DH_OBSERVABILITY_KEY_FILE
                                as --observability= / -endpoint= / -key-file=
+    DH_SECURITY_EVENTS_ENDPOINT, DH_SECURITY_EVENTS_KEY_FILE
+                               send host security events (SSH, sudo, fail2ban,
+                               audit) to this OTLP https URL; off unless set. The
+                               root-only file's first line is "Header: value"
+    DH_SECURITY_EVENTS_PROTOCOL  http (default) or grpc
   Prompt answers (yes|no unless shown)                 non-interactive default
     DH_ALLOW_NON_DEBIAN          continue on a non-Debian OS   no (abort)
     DH_REPO_UPDATE               git pull an existing checkout yes
@@ -421,6 +426,11 @@ dh_preflight() {
     fi
     if [[ "$OBS_PROVIDER" == "opentelemetry" && -z "$OBS_ENDPOINT" ]]; then
         log_error "--observability=opentelemetry requires --observability-endpoint=<url>"
+        exit 1
+    fi
+    if [[ -n "${DH_SECURITY_EVENTS_ENDPOINT:-}" && -z "${DH_SECURITY_EVENTS_KEY_FILE:-}" ]] ||
+        [[ -z "${DH_SECURITY_EVENTS_ENDPOINT:-}" && -n "${DH_SECURITY_EVENTS_KEY_FILE:-}" ]]; then
+        log_error "Host security events need both DH_SECURITY_EVENTS_ENDPOINT and DH_SECURITY_EVENTS_KEY_FILE"
         exit 1
     fi
 
@@ -872,6 +882,16 @@ run_full_setup() {
         log_info "Configuring enhanced fail2ban protection..."
         # shellcheck disable=SC2046
         bash "$DOCKERHOSTING_DIR/scripts/setup-fail2ban-enhanced.sh" $(_flag fail2ban)
+    fi
+
+    # Host security events to an OTLP endpoint (opt-in, default OFF). After harden-docker:
+    # a changed user-namespace setting would leave the container behind in the old data root.
+    if ! _step_skipped "security-events" && [ -n "${DH_SECURITY_EVENTS_ENDPOINT:-}" ] && [ -f "$DOCKERHOSTING_DIR/scripts/setup-security-events.sh" ]; then
+        log_info "Sending host security events to the configured OTLP endpoint..."
+        bash "$DOCKERHOSTING_DIR/scripts/setup-security-events.sh" \
+            --endpoint="$DH_SECURITY_EVENTS_ENDPOINT" \
+            --key-file="$DH_SECURITY_EVENTS_KEY_FILE" \
+            --protocol="${DH_SECURITY_EVENTS_PROTOCOL:-http}"
     fi
 
     # Setup email notifications (optional)
