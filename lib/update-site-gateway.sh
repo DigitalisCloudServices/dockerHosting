@@ -110,6 +110,10 @@ _sync_traefik_gateway_port() {
     [[ -n "${target}" && -f "${script}" && -f "${file}" ]] || return 0
     current="$(grep -oE '127\.0\.0\.1:[0-9]+' "${file}" | head -1 | cut -d: -f2 || true)"
     [[ "${current}" != "${target}" ]] || return 0
+    if _gateway_twin_serving; then
+        _warn "Gateway: a second gateway serves ${site} on port ${current} since a failed update; Traefik stays on it"
+        return 0
+    fi
 
     _log "Gateway: Traefik for ${site} is on port ${current:-?}, moving it to ${target}"
     if ! TRAEFIK_DYNAMIC_DIR="${file%/*}" bash "${script}" "${site}" "${target}"; then

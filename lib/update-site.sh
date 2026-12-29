@@ -55,6 +55,8 @@ source "${SCRIPT_DIR}/artifact-policy.sh"
 source "${SCRIPT_DIR}/update-site-bluegreen.sh"
 # shellcheck source=update-site-gateway.sh
 source "${SCRIPT_DIR}/update-site-gateway.sh"
+# shellcheck source=update-site-gateway-switch.sh
+source "${SCRIPT_DIR}/update-site-gateway-switch.sh"
 
 # ── Argument parsing ──────────────────────────────────────────────────────────
 
@@ -844,17 +846,17 @@ _sync_traefik_backend_ca() {
 }
 _sync_traefik_backend_ca
 
-# Site files written before the template had the retry middleware get it here (idempotent).
-# Traefik then retries a request that never reached a backend being recreated. Never fails the update.
-_sync_traefik_retry() {
-    local sync_script="${SCRIPT_DIR}/../scripts/sync-traefik-retry.sh" site
+# Site files written while the template had the retry middleware lose it here (idempotent): it
+# damages fast replies from an HTTP/2 backend (VelaAir F2665). Never fails the update.
+_remove_traefik_retry() {
+    local script="${SCRIPT_DIR}/../scripts/remove-traefik-retry.sh" site
     site="$(_dotenv_get COMPOSE_PROJECT_NAME || echo "${PROJECT_DIR##*/}")"
     site="${site:-${PROJECT_DIR##*/}}"
-    [[ -f "${sync_script}" && -f "${TRAEFIK_DYNAMIC_DIR:-/etc/traefik/dynamic}/${site}.yml" ]] || return 0
-    bash "${sync_script}" "${site}" ||
-        _warn "Traefik retry middleware for ${site} not added — see the messages above"
+    [[ -f "${script}" && -f "${TRAEFIK_DYNAMIC_DIR:-/etc/traefik/dynamic}/${site}.yml" ]] || return 0
+    bash "${script}" "${site}" ||
+        _warn "Traefik retry middleware for ${site} not removed — see the messages above"
 }
-_sync_traefik_retry
+_remove_traefik_retry
 
 # Point Traefik at the gateway the post-start hook chose (GATEWAY_LIVE_PORT, else Kong) and check
 # it through Traefik; put Kong back if the check fails. Never fails the update.
