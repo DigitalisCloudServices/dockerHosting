@@ -86,7 +86,8 @@ _gw_free_port() {
 
 # Wait until Docker reports container <c> healthy (or running, when it has no health check).
 _gw_wait_container() {
-    local end=$((SECONDS + ${GATEWAY_HEALTH_TIMEOUT:-120})) st
+    local end st
+    end=$((SECONDS + ${GATEWAY_HEALTH_TIMEOUT:-120}))
     while :; do
         st="$(docker inspect -f '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2> /dev/null || echo missing)"
         case "${st}" in
