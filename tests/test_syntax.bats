@@ -167,6 +167,14 @@ _syntax_check() {
     _syntax_check "scripts/run-report.sh"
 }
 
+@test "syntax: lib/artifact-policy.sh" {
+    _syntax_check "lib/artifact-policy.sh"
+}
+
+@test "syntax: lib/env-file.sh" {
+    _syntax_check "lib/env-file.sh"
+}
+
 @test "syntax: scripts/setup-slowlog-forwarding.sh" {
     _syntax_check "scripts/setup-slowlog-forwarding.sh"
 }

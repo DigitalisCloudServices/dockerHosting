@@ -104,6 +104,9 @@ no safe default stops the run *before any step runs*, naming the key.
 | `DH_OBSERVABILITY` | `--observability=` | off |
 | `DH_OBSERVABILITY_ENDPOINT` | `--observability-endpoint=` | — |
 | `DH_OBSERVABILITY_KEY_FILE` | `--observability-key-file=` | — |
+| `DH_SECURITY_EVENTS_ENDPOINT` | OTLP URL for the [host security events](#host-security-events-any-otlp-endpoint) | off |
+| `DH_SECURITY_EVENTS_KEY_FILE` | root-only file holding that endpoint's auth header | **required** with the endpoint |
+| `DH_SECURITY_EVENTS_PROTOCOL` | `http` or `grpc` | `http` |
 | `DH_ALLOW_NON_DEBIAN` | continue on a non-Debian OS | `no` (abort) |
 | `DH_REPO_UPDATE` | `git pull` an existing checkout | `yes` |
 | `DH_REPO_RECLONE` | re-clone a non-git directory | `no` |
@@ -155,7 +158,7 @@ sudo ./deploy-site.sh \
 1. Creates a dedicated system user (`nologin`) and deployment directory
 2. Authenticates to GCS and downloads the `infra` artifact (bootstrap only — contains `docker-compose.yml`, nginx/Kong config, and any project-specific scripts)
 3. Extracts the infra artifact, generates application secrets
-4. Copies the GCS and decryption keys into `<deploy-dir>/secrets/` (root-only directory; the private keys are mode 600)
+4. Copies the GCS and artifact keys into `<deploy-dir>/secrets/` (root-only directory; the private keys are mode 600). The artifact keys go in before the infra artifact is accepted, because their presence is what makes signing and encryption mandatory (see [Host artifact policy](#host-artifact-policy))
 5. Writes a minimal `.env` (COMPOSE_PROJECT_NAME, GCS bucket, Kong port, registry, infra hash)
 6. Calls `lib/update-site.sh <deploy-dir> --trigger bootstrap` — downloads all remaining artifacts, runs `bootstrap` lifecycle hooks, and starts the stack
 7. Configures log rotation and a systemd timer for ongoing updates, and offers to add the Traefik route. With `--non-interactive` it only prints the `add-traefik-site.sh` command: run it yourself to route traffic to a new site
@@ -189,6 +192,7 @@ site's own channel metadata and handled generically by `lib/update-site.sh`.
 | `--env-file <path>` | Merge the keys in this file into the site's `.env` |
 | `--env-set KEY=VALUE` | Set one `.env` key; repeatable, and wins over `--env-file` |
 | `--force` | Force the first stack start, even when nothing looks out of date |
+| `--allow-downgrade` | Accept signed artifacts that are older than the ones last installed for this site (see [What a signature is good for](#what-a-signature-is-good-for)) |
 | `--non-interactive` | Skip all prompts |
 
 ## Traefik Proxy
@@ -232,7 +236,11 @@ curl -s http://127.0.0.1:8080/api/http/routers
 
 Config files are written to `/etc/traefik/dynamic/<site-name>.yml`.
 
-**Retry on recreate.** Each site file defines a `<site>-retry` middleware (`attempts: 8`, `initialInterval: 200ms`) and lists it on the router after `security-headers@file`. A container recreated in place (for example the gateway, when its compose config changes) leaves nothing listening on the backend port for a few seconds; Traefik retries such a request instead of answering 502. Traefik v3.6 retries only while the request headers have not been written to a backend (its retry middleware clears the retry flag in the `WroteHeaders` and `WroteRequest` trace hooks), so a request a backend has started to receive is not sent twice. Once a backend answers, whatever the status, retrying stops. Site files written before this existed get the middleware from `scripts/sync-traefik-retry.sh <site>` (idempotent), which `update-site.sh` runs after every update and `install-traefik.sh` runs for every deployed site. `update-traefik-port.sh` and `sync-traefik-backend-ca.sh` leave it alone.
+**No retry middleware.** Between 2026-12-20 and 2026-12-29 each site file carried a `<site>-retry` middleware to cover the seconds a backend container takes to be recreated. Traefik's retry (all of v3.6, and v3.7 and v3.8 to date; upstream PR 14710) throws away a reply that arrives before its `WroteHeaders` hook has run, which happens with a fast HTTP/2 backend: the client gets an empty `200`. On VelaAir's UAT it damaged 538 of 3,000 fast replies; without it, 0 of 3,000. `scripts/remove-traefik-retry.sh <site>` takes it out of a site file (idempotent); `update-site.sh` runs it after every update and `install-traefik.sh` for every deployed site. Do not add it back while a backend speaks HTTP/2.
+
+**Replacing the gateway without a gap.** On a blue/green site (`BLUE_GREEN_ENABLED=true`) `update-site.sh` replaces the gateway behind a temporary second one (`lib/update-site-gateway-switch.sh`): it starts the second on a free loopback port (8544-8643), waits until it is healthy, points every Traefik file of the site at it, recreates the gateway, points Traefik back and removes the second. If memory does not hold a second gateway (its use now plus 256 MiB), the gateway is recreated in place, with a few seconds of errors. If the second does not start, the live gateway stays and the update stops. If the new gateway does not come up, the second keeps serving and the next gateway update carries on from there. Sites without blue/green are recreated in place.
+
+**When Traefik demands a client certificate** (`tls.options.default.clientAuth`, e.g. Cloudflare Authenticated Origin Pulls), no request from the server itself gets through Traefik, so the gateway checks cannot either. They never weaken the control or need a client key. Traefik's own refusal (TLS alert `certificate required`) shows that it is up; a Traefik that does not answer at all is still a failure. The updater then checks two things instead: Traefik's API (`127.0.0.1:8080/api/rawdata`, login from `/etc/traefik/dashboard-credentials`) says it forwards the site's host to the new port, and that port itself answers `/health` and `/api/v1/health` with a certificate that verifies against the CA in the site's Traefik file. If the API cannot be read, the port alone decides and the log says `WARN ... NOT VERIFIED that Traefik forwards ...`: check the site from outside. No local check proves that a public request gets through Traefik's middlewares on such a server.
 
 ### SSL certificates
 
@@ -300,7 +308,9 @@ dockerHosting/
 ├── Makefile                          # Developer targets: make lint, make test
 ├── .shellcheckrc                     # shellcheck configuration
 ├── lib/                              # Shared runtime libraries (deployed to server)
+│   ├── artifact-policy.sh            # What this host accepts from a release channel (sourced)
 │   ├── decrypt.sh                    # Artifact verification + decryption (AES-256-GCM/CBC)
+│   ├── env-file.sh                   # Literal, atomic KEY=VALUE writes to .env (sourced)
 │   ├── gcs.sh                        # GCS OAuth2 helpers (_gcs_access_token, _gcs_https_url)
 │   ├── update-site.sh                # Generic artifact updater — runs on every timer cycle
 │   ├── update-site-bluegreen.sh      # Opt-in blue/green mode for update-site.sh (sourced)
@@ -317,7 +327,7 @@ dockerHosting/
 │   ├── add-traefik-site.sh           # Add a site to Traefik (DOMAIN PORT)
 │   ├── remove-traefik-site.sh        # Remove a site from Traefik
 │   ├── sync-traefik-backend-ca.sh    # Verify a site's backend cert against its CA
-│   ├── sync-traefik-retry.sh         # Add the retry middleware to an older site file
+│   ├── remove-traefik-retry.sh       # Take the retry middleware out of a site file
 │   ├── configure-firewall.sh         # UFW: default-deny inbound + egress allow-list
 │   ├── harden-kernel.sh              # sysctl: ASLR, SYN cookies, BPF, ptrace
 │   ├── harden-docker.sh              # Docker daemon: icc=false, seccomp, userns-remap
@@ -350,7 +360,7 @@ dockerHosting/
 │   │   ├── cloudflare-ips.txt        # Cloudflare edge CIDRs, spliced into traefik.yml at install time
 │   │   ├── middleware.yml            # Shared middleware definitions, including security headers
 │   │   ├── tls.yml                   # TLS policy: TLS 1.3 only, ML-KEM hybrid, optional strict SNI
-│   │   └── site.yml.template         # Per-site dynamic config (HTTPS backend; CA-verified via sync-traefik-backend-ca.sh; retry middleware)
+│   │   └── site.yml.template         # Per-site dynamic config (HTTPS backend; CA-verified via sync-traefik-backend-ca.sh)
 │   ├── logrotate.conf.template       # Log rotation template
 │   ├── systemd.service.template      # Systemd service template
 │   └── env.template                  # Environment file template
@@ -360,7 +370,7 @@ dockerHosting/
 │   ├── traefik/
 │   │   ├── test_add_site.bats        # Tests for add-traefik-site.sh
 │   │   ├── test_remove_site.bats     # Tests for remove-traefik-site.sh
-│   │   ├── test_sync_retry.bats      # Retry middleware: template, rewrites, sync-traefik-retry.sh
+│   │   ├── test_remove_retry.bats    # Retry middleware: gone from the template and from old site files
 │   │   └── test_install_traefik.bats # Tests for install-traefik.sh
 │   ├── test_syntax.bats              # bash -n syntax check for the scripts
 │   └── test_arg_validation.bats      # Argument validation for key scripts
@@ -618,7 +628,7 @@ sudo ./scripts/setup-users.sh myapp /opt/apps/myapp
 
 ## Requirements
 
-- **OS**: Debian Trixie (Debian 13)
+- **OS**: Debian Trixie (Debian 13). The updater needs Python 3.11 or later: it relies on `PYTHONSAFEPATH` so that root never imports a Python module from the site directory, and older versions ignore that setting
 - **Access**: Root or sudo privileges
 - **Network**: Internet connection for package downloads
 
@@ -690,7 +700,8 @@ CI (GitHub Actions)
 Server (systemd timer → lib/update-site.sh <deploy-dir>)
   │  reads <channel>.json
   │  compares channel hashes to .env hashes
-  │  downloads + decrypts stale artifacts
+  │  checks the channel against the host's artifact policy
+  │  downloads, verifies + decrypts all stale artifacts before installing any
   │  runs 'update' pre-start lifecycle hooks
   │  writes to artifact-cache/<name>.tar.gz, then copies it into the
   │  Docker volume <project>_<name>_artifact
@@ -773,13 +784,60 @@ Each artifact declares its storage backend explicitly:
 
 #### Security flags
 
-Each artifact can opt out of signing and/or encryption:
+The channel says how each artifact was published:
 
 - `signed: true` — Artifact bundle is signed (requires the signing public key file; see *Signing keys* below)
 - `encrypted: true` — Artifact content is AES-256-GCM encrypted (requires AES key)
 - `signed: false, encrypted: false` — Plain tar.gz, no verification (useful for public CDN artifacts or `type: local`)
 
-Default: both `true` if not specified. These flags do not apply to `type: local` artifacts (which are not downloaded or verified).
+Default: both `true` if not specified; any value other than `true` or `false` is refused. `type: local` artifacts are not downloaded or verified, so they count as unsigned whatever the flags say.
+
+The flags describe the artifact. They do not decide what the host accepts: the channel file is not signed, so the host decides that itself.
+
+#### Host artifact policy
+
+| On the host | Then |
+|---|---|
+| `<deploy-dir>/secrets/artifact_signing_public_key.pem` exists | `signed` must be `true` |
+| `<deploy-dir>/secrets/artifact_aes_key.txt` exists | `encrypted` must be `true` |
+| Either exists | `type: local` is refused |
+| No signing key | Unsigned artifacts install as before, with an `INSTALLED WITHOUT A SIGNATURE CHECK` warning on every install |
+
+Deliberate exceptions go in a policy file for the site, outside the deploy directory: `/etc/dockerhosting/artifact-policy.d/<deploy-dir with "-" for "/">.conf`, so `/opt/apps/mysite` uses `opt-apps-mysite.conf`. One exception per line, for one artifact; text after `#` is ignored:
+
+```bash
+sudo mkdir -p -m 755 /etc/dockerhosting/artifact-policy.d
+sudo tee /etc/dockerhosting/artifact-policy.d/opt-apps-mysite.conf << 'EOF'
+allow-unsigned    wordpress   # public CDN download
+allow-unencrypted wordpress
+allow-local       plugins     # NFS mount
+EOF
+```
+
+| Line | Accepts |
+|---|---|
+| `allow-unsigned <artifact>` | `signed: false` for that artifact |
+| `allow-unencrypted <artifact>` | `encrypted: false` for that artifact |
+| `allow-local <artifact>` | `type: local` for that artifact |
+| `allow-downgrade <artifact>` | A signed bundle older than the installed one, on every run. For a single rollback use `--allow-downgrade` instead |
+
+The file and its directory must belong to root and not be writable by group or others; otherwise, or when a line is not one of the four above, the update stops. When the policy refuses an artifact, nothing is installed, and the error names the file and the exact line to add. **A site that has keys and also uses unsigned, unencrypted or local artifacts needs this file, or its updates stop.**
+
+Every stale artifact is downloaded and verified on every attempt, before any is installed. A copy left in `artifact-cache/` is never taken as verified. The GCS access token is sent to `https://storage.googleapis.com/` only.
+
+Values from the channel are also checked for form: artifact names are lower-case (`[a-z][a-z0-9_-]*`, not `infra`), `git_hash` holds only letters, digits and `. _ / -` with no `..`, and two artifacts cannot have the same file name.
+
+#### What a signature is good for
+
+A valid signature proves who built a bundle, not that it is the right one. So the signed manifest must also match the installation:
+
+- `type` is the artifact being installed (`infra` for infra, otherwise the artifact's `name`).
+- `git_hash` is the channel's `git_hash` for that artifact.
+- `created_at` is not older than that of the bundle last installed. The updater records it in `/var/lib/dockerhosting/artifact-state/<site>/<artifact>.created_at`. With no record yet, the first bundle is accepted and recorded.
+
+To roll back to an older build, run the updater by hand with `--allow-downgrade`; it relaxes the age check only. This is also needed after a revert that points the channel at a bundle built earlier; rebuilding the bundle works too.
+
+Only the ML-DSA-87 and ECDSA P-384 signatures cover the manifest. On a host that has just an RSA key none of these three checks is made, and the updater warns on every install. Add the other keys as described next.
 
 > Restrict write access to the artifact bucket to the CI pipeline, and monitor it. Artifact verification is not fully met and is under review ([gaps.md](docs/compliance/gaps.md) G12).
 
@@ -810,7 +868,8 @@ Artifacts can optionally specify a `target_dir` field to extract to a specific s
 
 - **`target_dir`** (optional) — Relative path within the deployment directory
   - When specified, the artifact tar.gz is extracted to `${DEPLOY_DIR}/${target_dir}` instead of being written to a Docker volume
-  - Path is always relative to the deployment directory root (leading/trailing slashes stripped automatically)
+  - Path is always relative to the deployment directory root (one leading and one trailing slash are stripped automatically)
+  - Refused, before anything is created: `..`, `.` or empty components, a path that leaves the deployment directory through a symlink, an archive that would, and the updater's own `secrets`, `.env`, `artifact-cache` and `infra`
   - Useful for extracting theme files, configuration, or other filesystem-based artifacts
   - Example: `"target_dir": "wp-content/themes/custom"` extracts to `/opt/apps/mysite/wp-content/themes/custom`
   - When omitted, artifacts are written to Docker volumes as `/run/artifact.tar.gz` (default behavior for volume-mounted artifacts)
@@ -899,6 +958,7 @@ Options:
   --force                       Force-recreate all containers even if up to date
   --dry-run                     Check staleness and report but make no changes
   --always-run-hooks            Run the hooks for the trigger even when nothing is stale
+  --allow-downgrade             Accept artifacts older than the installed ones (rollback)
 ```
 
 #### Compose overlay markers
@@ -962,14 +1022,15 @@ file at `${GATEWAY_LIVE_PORT:-KONG_HTTPS_PORT}` with `scripts/update-traefik-por
 reload and checks `/health` and `/api/v1/health` **through Traefik** (the site's `Host()` rule, SNI included;
 retried for at most 20 s). `/health` must answer 200; `/api/v1/health` must answer 200, or 200 or 401 on a
 host with the F177 basic-auth gate on (`KONG_BASIC_AUTH_ENABLED` is anything but `false`, as on UAT); any
-other status (5xx, 404, no answer) fails. A fresh `deploy-site.sh` runs the same step
+other status (5xx, 404, no answer) fails. On a server whose Traefik demands a client certificate the check
+goes around Traefik instead (see "When Traefik demands a client certificate" above). A fresh `deploy-site.sh` runs the same step
 (`scripts/sync-traefik-gateway-port.sh`) after it writes the Traefik file, so a host the post-start hook
 already switched does not stay on Kong until its next update. **Rollback, automatic:** if either check fails it puts Kong's port back, removes
 `GATEWAY_LIVE_PORT` from the `.env`, writes `secrets/gateway/switch-failed` (`time=` and `reason=` lines) and
 logs a `WARN`; the update itself still succeeds and Kong keeps serving. A move onto Kong's port is never
 checked, so a revert cannot loop. **Rollback, by hand:** remove the `GATEWAY_LIVE_PORT` line and run
 `scripts/update-traefik-port.sh <site>` (or the next update does it). Code: `lib/update-site-gateway.sh`;
-tests: `tests/test_gateway_switch.bats`.
+tests: `tests/test_gateway_switch.bats`, `tests/test_gateway_client_auth.bats`.
 
 Trigger an immediate update:
 
@@ -1183,6 +1244,15 @@ Common issues:
 
 The script copies these keys to `${DEPLOY_DIR}/secrets/` during deployment. Subsequent updates read from that location.
 
+### Artifact refused
+
+| Message | Meaning |
+|---|---|
+| `<name>: refused. The channel says signed=false…` (or `encrypted=false`, `type: local`) | The host has keys and the channel offers an unprotected artifact. If that is intended, add the line the message shows to the [policy file](#host-artifact-policy). If not, find out who changed the channel |
+| `the signed manifest says type=…` or `git_hash=…` | The channel points at a bundle built for something else. Publish the channel with the `git_hash` the bundle was built with |
+| `downgrade refused` | The bundle was built before the installed one. For a deliberate rollback run the updater with `--allow-downgrade` |
+| `channel metadata refused: …` | A value in the channel JSON has the wrong form; the message names it |
+
 ### Artifact update fails / container not starting
 
 ```bash
@@ -1195,7 +1265,7 @@ ls -lh /opt/apps/<site>/artifact-cache/
 # Check a specific artifact is a valid tar
 tar tzf /opt/apps/<site>/artifact-cache/frontend.tar.gz | head
 
-# Force re-download and restart
+# Force re-download, verification and restart
 sudo /opt/dockerHosting/lib/update-site.sh /opt/apps/<site> --force
 ```
 
@@ -1559,6 +1629,78 @@ sudo ./setup.sh --observability=opentelemetry \
   --force=observability
 ```
 
+### Host security events (any OTLP endpoint)
+
+Sends SSH logins and failures, sudo commands, fail2ban bans and a few auditd events to any
+OpenTelemetry (OTLP) endpoint, each reduced to the fields an investigation needs. **Off by
+default.** It runs beside the observability agent, whichever provider that is, or with none.
+
+```bash
+sudo install -m 600 -o root -g root /dev/null /root/security-events.key
+sudo sh -c 'cat > /root/security-events.key'   # one line, "Header-Name: value", then Ctrl-D
+```
+
+```bash
+# /etc/dockerhosting.env, given to setup.sh as --config=
+DH_SECURITY_EVENTS_ENDPOINT=https://otlp.example.com
+DH_SECURITY_EVENTS_KEY_FILE=/root/security-events.key
+# DH_SECURITY_EVENTS_PROTOCOL=grpc    # default http
+```
+
+The key file's line is the header the endpoint wants, such as `Authorization: Bearer xxx` or
+`api-key: xxx`. The endpoint is the base URL: `/v1/logs` is added to it for HTTP. One of the two
+keys without the other stops `setup.sh` before any step runs. To switch it on without the rest of
+setup, run `scripts/setup-security-events.sh --endpoint=<url> --key-file=<file> [--protocol=grpc]`.
+Both are safe to re-run; the container is recreated only when something changed.
+
+**What is sent.** `event.name` is also the log's body, and every event has `host.name`:
+
+| `event.name` | Other fields |
+|---|---|
+| `ssh.login` | `auth.method`, `user.name`, `client.address`, `ssh.key_fingerprint` |
+| `ssh.session` | `session.type` (`shell`, `command`, `forced-command`, `subsystem`), `user.name`, `client.address`. Needs `LogLevel VERBOSE`, which `harden-ssh.sh` sets |
+| `ssh.login_failed` | `event.reason` (`unknown_account`, `rejected`, `left_before_login`), `client.address`, and `user.name` when the account exists |
+| `sudo.command` | `user.name`, `user.target.name`, `process.executable.path`, `event.outcome` |
+| `fail2ban.ban` | `fail2ban.jail`, `client.address` |
+| `audit.<rule or type>` | `event.outcome`, `user.name`, `user.target.name`, `process.executable.path`, `audit.id` (look it up on the host with `ausearch -a`) |
+| `security_events.heartbeat` | `events.dropped`; every 5 minutes. Alert when it stops: no event is not the same as no problem |
+
+The audit events are those of `setup-audit.sh`'s rules `identity`, `sshd_config`, `pam_config`,
+`user_management`, `group_management`, `kernel_modules`, `bootloader` and `systemd`, changes to the
+sudo rules (`audit.sudoers`), and accounts added, removed or changed, audit rules changed, and the
+audit service stopping.
+
+**What is never sent.** A source line. The filter
+([`security-events.lua`](templates/observability/security-events.lua)) builds each event from the
+fields above and drops everything else: command arguments, a name typed for an account that does not
+exist (people type passwords there), and any line it does not recognise. A line that only claims to
+come from sshd or sudo is dropped too, because journald records which program wrote it. Account names
+and client addresses are sent: check that your endpoint may hold them.
+
+**Limits.** At most 100 events of one name per 5 minutes, so a flood of failed logins can neither run
+up a bill nor hide a successful login; the next heartbeat reports how many were dropped. Undelivered
+events wait on disk, at most 20 MB, and read positions survive a restart. The first start begins at
+the end of each log, so no history is sent.
+
+**The container** is `fluent/fluent-bit` (pinned), `security-events`: not root, no capability, no
+Docker socket, a read-only root filesystem, `/var/log` read-only, 64 MB of memory at most. It verifies
+the endpoint's certificate and host name. The header is in `/etc/observability/security-events.env`
+(root, mode 600) and in no other file or argument. The endpoint joins the egress allowlist below,
+which opens 443/tcp; for another port on a public address also set
+`DH_FIREWALL_EXTRA_EGRESS=tcp:<ip>:<port>`.
+
+It is separate from the `opentelemetry` provider because a host has one provider, so using that one
+would replace New Relic's agent; because it needs the Docker socket and the whole filesystem; and
+because its image has no `journalctl`, which the collector's journald receiver runs. It sends no
+metric, container log or slow query, so it duplicates nothing a provider sends.
+
+**Turn it off:** remove the keys from the config file, then
+
+```bash
+sudo docker compose -f /opt/observability/security-events/docker-compose.yml down
+sudo sh -c 'rm -r /opt/observability/security-events /etc/observability/security-events.*'
+```
+
 ### Egress allowlist (ipset + refresh timer)
 
 ufw is the host's egress firewall; ufw has no native FQDN support. Approach:
@@ -1607,7 +1749,8 @@ refresh with `sudo systemctl start observability-egress-refresh.service`.
 ### Non-coexistence rule
 
 **Sites MUST NOT run their own `newrelic-infra`, `otel-collector`, or
-equivalent container.** Exactly one observability provider per host.
+equivalent container.** Exactly one observability provider per host. (The host security events
+container above is not a provider: it sends security events only.)
 
 Two agents on one host:
 - Double-count host CPU/memory/disk/network metrics.
@@ -1741,8 +1884,11 @@ make check-deps       # Verify all tools installed
 | `tests/traefik/test_add_site.bats` | Validation, config generation, site naming, SSL cert logic |
 | `tests/traefik/test_remove_site.bats` | Removal, site listing, domain-to-name conversion |
 | `tests/traefik/test_install_traefik.bats` | nginx detection, migration, config writing, Cloudflare trustedIPs rendering, deploy-drift reinstall |
-| `tests/traefik/test_sync_backend_ca.bats`, `test_sync_retry.bats`, `test_update_port.bats` | Backend CA, retry middleware and port helpers |
+| `tests/traefik/test_sync_backend_ca.bats`, `test_remove_retry.bats`, `test_update_port.bats` | Backend CA, retry middleware and port helpers |
 | `tests/lib/test_decrypt.bats` | Artifact decryption and signature verification |
+| `tests/lib/test_env_file.bats` | `.env` writes: values are data, mode and owner kept |
+| `tests/lib/test_artifact_policy.bats` | Channel validation, host policy file, `target_dir` confinement |
+| `tests/test_channel_trust.bats` | Whole updates and first installs with hostile channels: unsigned, local, traversal, injection, substitution, rollback (run by `make test-lib`) |
 | `tests/lib/test_gcs.bats` | GCS OAuth2 and download helpers |
 | `tests/test_compose_overlays.bats` | `lib/update-site.sh` compose overlay selection (run by `make test-lib` with `tests/lib/`) |
 | `tests/test_blue_green.bats` | `lib/update-site.sh` blue/green mode: labelled services never recreated in place, switch-over call, dry-run, failure (run by `make test-lib`) |

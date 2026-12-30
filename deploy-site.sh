@@ -36,6 +36,9 @@
 #   --ar-registry <host>     Artifact Registry hostname (default: europe-west2-docker.pkg.dev) [production only]
 #   --artifact-aes-key-file <path>          AES-256 key file for artifact decryption (base64) [production only]
 #   --artifact-signing-pub-key-file <path>  Signing public key(s) for artifact verification (PEM; ML-DSA-87, ECDSA P-384, legacy RSA) [production only]
+#                            A key given here also makes signing / encryption mandatory on this host:
+#                            see "Host artifact policy" in the README for exceptions.
+#   --allow-downgrade        Accept artifacts older than the ones last installed (rollback) [production only]
 #   --env-file <path>        Path to a KEY=VALUE file merged into .env after deploy-site's own
 #                            keys are written. Blank lines and lines starting with '#' are ignored.
 #                            Values overwrite anything already present in .env.
@@ -44,6 +47,10 @@
 #                            different password / one-off override.
 
 set -euo pipefail
+
+# The working directory can belong to an unprivileged user: never import Python
+# modules from it. Child scripts inherit this.
+export PYTHONSAFEPATH=1
 
 # ── Colours ───────────────────────────────────────────────────────────────────
 RED='\033[0;31m'
@@ -59,6 +66,10 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # shellcheck source=lib/gcs.sh
 source "${SCRIPT_DIR}/lib/gcs.sh"
+# shellcheck source=lib/env-file.sh
+source "${SCRIPT_DIR}/lib/env-file.sh"
+# shellcheck source=lib/artifact-policy.sh
+source "${SCRIPT_DIR}/lib/artifact-policy.sh"
 
 log_info() { echo -e "${GREEN}[INFO]${NC}  $1"; }
 log_warn() { echo -e "${YELLOW}[WARN]${NC}  $1"; }
@@ -122,14 +133,7 @@ _env_get() {
     grep -E "^${key}=" "$file" 2> /dev/null | tail -1 | cut -d= -f2- | tr -d '"' || true
 }
 
-_env_set() {
-    local key="$1" value="$2" file="$3"
-    if grep -qE "^${key}=" "$file" 2> /dev/null; then
-        sed -i "s|^${key}=.*|${key}=${value}|" "$file"
-    else
-        echo "${key}=${value}" >> "$file"
-    fi
-}
+_env_set() { _env_file_set "$3" "$1" "$2"; }
 
 # Live gateway port (F2397). Kong and APISIX run side by side and Traefik points at one of them.
 # The site's .env carries that choice in GATEWAY_LIVE_PORT (--gateway-live-port sets it); without
@@ -244,118 +248,22 @@ _apply_extra_envs() {
 
 # ── Artifact helpers ──────────────────────────────────────────────────────────
 
-# Construct download URL from artifact storage config (JSON string)
-_artifact_download_url() {
-    local storage_json="$1" gcs_token="$2"
-    python3 - "$storage_json" "$gcs_token" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
-
-if storage_type == 'local':
-    # Local directory - no download needed
-    print("LOCAL_DIRECTORY")
-elif storage_type == 'gcs':
-    bucket = storage['bucket'].lstrip('gs://')
-    if 'path' in storage:
-        path = storage['path']
-    else:
-        sys.exit("GCS storage requires 'path' field")
-    print(f"https://storage.googleapis.com/{bucket}/{path}")
-elif storage_type in ('http', 'https'):
-    print(storage['url'])
-else:
-    sys.exit(f"Unsupported storage type: {storage_type}")
-PYEOF
-}
-
-# Extract filename from artifact storage config (JSON string)
-_artifact_filename() {
-    local storage_json="$1"
-    python3 - "$storage_json" << 'PYEOF'
-import json, sys, os
-storage = json.loads(sys.argv[1])
-storage_type = storage.get('type', 'gcs')
-
-if storage_type == 'local':
-    # For local directories, use the directory basename
-    dir_path = storage['directory'].rstrip('/')
-    print(os.path.basename(dir_path))
-elif storage_type == 'gcs':
-    if 'path' in storage:
-        print(os.path.basename(storage['path']))
-    else:
-        sys.exit("GCS storage requires 'path' field")
-elif storage_type in ('http', 'https'):
-    print(os.path.basename(storage['url']))
-PYEOF
-}
-
-# Check if storage config is a local directory
-_artifact_is_local_directory() {
-    local storage_json="$1"
-    python3 - "$storage_json" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-if storage.get('type', 'gcs') == 'local' and 'directory' in storage:
-    print("true")
-else:
-    print("false")
-PYEOF
-}
-
-# Get local directory path from storage config
-_artifact_local_path() {
-    local storage_json="$1"
-    python3 - "$storage_json" << 'PYEOF'
-import json, sys
-storage = json.loads(sys.argv[1])
-if storage.get('type') == 'local' and 'directory' in storage:
-    print(storage['directory'])
-else:
-    sys.exit("Not a local directory storage config")
-PYEOF
-}
-
-decrypt_artifact() {
-    local bundle="$1" dest="$2" decrypt_sh="$3" secrets_dir="$4" signed="$5" encrypted="$6"
-    local pub_key_file="${secrets_dir}/artifact_signing_public_key.pem"
-    local aes_key_file="${secrets_dir}/artifact_aes_key.txt"
-
-    if [[ "${encrypted}" == "true" && "${signed}" == "true" ]]; then
-        if [[ -f "${pub_key_file}" && -f "${aes_key_file}" ]]; then
-            ARTIFACT_SIGNING_PUBLIC_KEY="$(cat "${pub_key_file}")" \
-            ARTIFACT_AES_KEY="$(cat "${aes_key_file}")" \
-            SKIP_ENCRYPTION=false \
-            SKIP_SIGNATURE=false \
-                bash "${decrypt_sh}" --bundle "${bundle}" --out-tar "${dest}"
-        else
-            log_error "Artifact requires encryption and signing but keys not found"
-            exit 1
-        fi
-    elif [[ "${encrypted}" == "true" ]]; then
-        if [[ -f "${aes_key_file}" ]]; then
-            ARTIFACT_AES_KEY="$(cat "${aes_key_file}")" \
-            SKIP_ENCRYPTION=false \
-            SKIP_SIGNATURE=true \
-                bash "${decrypt_sh}" --bundle "${bundle}" --out-tar "${dest}"
-        else
-            log_error "Artifact requires encryption but AES key not found"
-            exit 1
-        fi
-    elif [[ "${signed}" == "true" ]]; then
-        if [[ -f "${pub_key_file}" ]]; then
-            ARTIFACT_SIGNING_PUBLIC_KEY="$(cat "${pub_key_file}")" \
-            SKIP_ENCRYPTION=true \
-            SKIP_SIGNATURE=false \
-                bash "${decrypt_sh}" --bundle "${bundle}" --out-tar "${dest}"
-        else
-            log_error "Artifact requires signing but public key not found"
-            exit 1
-        fi
-    else
-        SKIP_ENCRYPTION=true SKIP_SIGNATURE=true \
-            bash "${decrypt_sh}" --bundle "${bundle}" --out-tar "${dest}"
+# Copy the artifact keys given on the command line to the site's secrets/, owned
+# by root. Runs again after the ownership step, which hands the whole tree to the
+# site user.
+_install_artifact_keys() {
+    local secrets="$1/secrets"
+    if [[ -n "${ARTIFACT_AES_KEY_FILE}" && -f "${ARTIFACT_AES_KEY_FILE}" ]]; then
+        cp "${ARTIFACT_AES_KEY_FILE}" "${secrets}/artifact_aes_key.txt"
+        chmod 600 "${secrets}/artifact_aes_key.txt"
+        chown root:root "${secrets}/artifact_aes_key.txt"
+        log_info "AES key      → secrets/artifact_aes_key.txt"
+    fi
+    if [[ -n "${ARTIFACT_SIGNING_PUB_KEY_FILE}" && -f "${ARTIFACT_SIGNING_PUB_KEY_FILE}" ]]; then
+        cp "${ARTIFACT_SIGNING_PUB_KEY_FILE}" "${secrets}/artifact_signing_public_key.pem"
+        chmod 644 "${secrets}/artifact_signing_public_key.pem"
+        chown root:root "${secrets}/artifact_signing_public_key.pem"
+        log_info "Signing key  → secrets/artifact_signing_public_key.pem"
     fi
 }
 
@@ -495,6 +403,7 @@ parse_args() {
     SETUP_LOGROTATE="yes"
     SETUP_TIMER="" # defaulted in apply_defaults based on mode
     FORCE_BOOTSTRAP=false
+    ALLOW_DOWNGRADE=false
     EXTRA_ENV_FILE=""
     EXTRA_ENV_SETS=()
 
@@ -576,6 +485,10 @@ parse_args() {
                 ;;
             --force)
                 FORCE_BOOTSTRAP=true
+                shift
+                ;;
+            --allow-downgrade)
+                ALLOW_DOWNGRADE=true
                 shift
                 ;;
             --env-file)
@@ -758,6 +671,14 @@ main() {
             log_error "GCS key file not found: $GCS_KEY_FILE"
             exit 1
         }
+        # A mistyped key path would install a site that checks no signatures.
+        local key_file
+        for key_file in "$ARTIFACT_AES_KEY_FILE" "$ARTIFACT_SIGNING_PUB_KEY_FILE"; do
+            [[ -z "$key_file" || -f "$key_file" ]] || {
+                log_error "Artifact key file not found: $key_file"
+                exit 1
+            }
+        done
     fi
 
     if [[ -n "$EXTRA_ENV_FILE" && ! -f "$EXTRA_ENV_FILE" ]]; then
@@ -906,20 +827,16 @@ main() {
             -H "Authorization: Bearer ${GCS_TOKEN}" \
             "$(_gcs_https_url "${GCS_BASE}/channels/${RELEASE_CHANNEL}.json")")"
 
-        # Parse new structured infra metadata
-        INFRA_JSON="$(echo "${CHANNEL_META}" | python3 -c "import json,sys; print(json.dumps(json.load(sys.stdin)['infra']))")"
-        INFRA_HASH="$(echo "${INFRA_JSON}" | python3 -c "import json,sys; print(json.load(sys.stdin)['git_hash'])")"
-        INFRA_SIGNED="$(echo "${INFRA_JSON}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('signed', True))" | tr '[:upper:]' '[:lower:]')"
-        INFRA_ENCRYPTED="$(echo "${INFRA_JSON}" | python3 -c "import json,sys; print(json.load(sys.stdin).get('encrypted', True))" | tr '[:upper:]' '[:lower:]')"
-        INFRA_STORAGE="$(echo "${INFRA_JSON}" | python3 -c "import json,sys; d=json.load(sys.stdin); print(json.dumps({k:v for k,v in d.items() if k in ('type','bucket','path','directory','url')}))")"
+        # Every value from the channel is checked here; infra is the first row.
+        CHANNEL_ROWS="$(_channel_parse <<< "${CHANNEL_META}")" || {
+            log_error "The channel metadata is not usable — nothing was installed"
+            exit 1
+        }
+        IFS=$'\x1f' read -r _ INFRA_HASH INFRA_SIGNED INFRA_ENCRYPTED INFRA_TYPE INFRA_ARTIFACT INFRA_LOCATION _ \
+            <<< "${CHANNEL_ROWS%%$'\n'*}"
 
-        INFRA_ARTIFACT="$(_artifact_filename "${INFRA_STORAGE}")"
-        INFRA_IS_LOCAL="$(_artifact_is_local_directory "${INFRA_STORAGE}")"
-        INFRA_DOWNLOAD_URL="$(_artifact_download_url "${INFRA_STORAGE}" "${GCS_TOKEN}")"
-
-        if [[ "${INFRA_IS_LOCAL}" == "true" ]]; then
-            INFRA_LOCAL_PATH="$(_artifact_local_path "${INFRA_STORAGE}")"
-            log_info "Channel metadata: infra=local directory at ${INFRA_LOCAL_PATH} (git_hash=${INFRA_HASH:0:12})"
+        if [[ "${INFRA_TYPE}" == "local" ]]; then
+            log_info "Channel metadata: infra=local directory at ${INFRA_LOCATION} (git_hash=${INFRA_HASH:0:12})"
         else
             log_info "Channel metadata: infra=${INFRA_ARTIFACT} (git_hash=${INFRA_HASH:0:12}, signed=${INFRA_SIGNED}, encrypted=${INFRA_ENCRYPTED})"
         fi
@@ -937,73 +854,62 @@ main() {
         mkdir -p "${DEPLOY_DIR}/artifact-cache"
         mkdir -p "${DEPLOY_DIR}/secrets"
 
-        if [[ "${INFRA_IS_LOCAL}" == "true" ]]; then
-            # Local directory mode - copy from existing filesystem location
-            log_info "Using local infra directory: ${INFRA_LOCAL_PATH}"
+        # Keys first: a key on the host is what makes signing or encryption mandatory.
+        _install_artifact_keys "${DEPLOY_DIR}"
+        # Every artifact is checked, so that a refusal later in update-site.sh leaves no half-built site.
+        local policy_ok=true role type signed encrypted
+        _artifact_policy_load "${DEPLOY_DIR}" || policy_ok=false
+        while IFS=$'\x1f' read -r role _ signed encrypted type _; do
+            _artifact_policy_check "${role}" "${type}" "${signed}" "${encrypted}" "${DEPLOY_DIR}/secrets" || policy_ok=false
+        done <<< "${CHANNEL_ROWS}"
+        if [[ "${policy_ok}" != "true" ]]; then
+            log_error "Refused by this host's artifact policy — nothing was installed"
+            exit 1
+        fi
 
-            if [[ ! -d "${INFRA_LOCAL_PATH}" ]]; then
-                log_error "Local infra directory does not exist: ${INFRA_LOCAL_PATH}"
+        if [[ "${INFRA_TYPE}" == "local" ]]; then
+            # Local directory mode - copy from existing filesystem location
+            log_info "Using local infra directory: ${INFRA_LOCATION}"
+
+            if [[ ! -d "${INFRA_LOCATION}" ]]; then
+                log_error "Local infra directory does not exist: ${INFRA_LOCATION}"
                 exit 1
             fi
 
-            log_info "Copying infra from ${INFRA_LOCAL_PATH} to ${DEPLOY_DIR}..."
-            cp -r "${INFRA_LOCAL_PATH}"/* "${DEPLOY_DIR}/"
+            log_info "Copying infra from ${INFRA_LOCATION} to ${DEPLOY_DIR}..."
+            cp -r "${INFRA_LOCATION}"/* "${DEPLOY_DIR}/"
             log_info "Infra copied from local directory"
         else
             # Download and extract infra artifact
             log_info "Downloading infra artifact..."
-            local infra_tmp
-            infra_tmp=$(mktemp /tmp/infra-XXXXXX.tar.gz.download)
+            local infra_tmp="${DEPLOY_DIR}/artifact-cache/.infra.download"
 
-            curl -fsSL --retry 3 --retry-delay 5 \
-                -H "Authorization: Bearer ${GCS_TOKEN}" \
-                -o "${infra_tmp}" \
-                "${INFRA_DOWNLOAD_URL}"
-
-            local decrypt_bootstrap="${SCRIPT_DIR}/lib/decrypt.sh"
-            [[ -f "${decrypt_bootstrap}" ]] || {
-                log_error "Bundled decrypt.sh missing: ${decrypt_bootstrap}"
+            # The bucket token must not reach a host that the channel names.
+            local curl_auth=()
+            [[ "${INFRA_LOCATION}" != https://storage.googleapis.com/* ]] ||
+                curl_auth=(-H "Authorization: Bearer ${GCS_TOKEN}")
+            curl -fsSL --retry 3 --retry-delay 5 ${curl_auth[@]+"${curl_auth[@]}"} \
+                -o "${infra_tmp}" "${INFRA_LOCATION}" || {
+                log_error "Infra artifact download failed: ${INFRA_LOCATION}"
+                rm -f "${infra_tmp}"
                 exit 1
             }
 
-            if [[ "${INFRA_ENCRYPTED}" == "true" || "${INFRA_SIGNED}" == "true" ]]; then
-                if [[ "${INFRA_ENCRYPTED}" == "true" && (-z "${ARTIFACT_AES_KEY_FILE}" || ! -f "${ARTIFACT_AES_KEY_FILE}") ]]; then
-                    log_error "Infra artifact requires encryption but no AES key provided."
-                    log_error "Re-run with: --artifact-aes-key-file <path>"
-                    rm -f "${infra_tmp}"
-                    exit 1
-                fi
-                if [[ "${INFRA_SIGNED}" == "true" && (-z "${ARTIFACT_SIGNING_PUB_KEY_FILE}" || ! -f "${ARTIFACT_SIGNING_PUB_KEY_FILE}") ]]; then
-                    log_error "Infra artifact requires signing but no public key provided."
-                    log_error "Re-run with: --artifact-signing-pub-key-file <path>"
-                    rm -f "${infra_tmp}"
-                    exit 1
-                fi
-
-                # Copy crypto keys to secrets directory before decryption
-                if [[ -n "${ARTIFACT_AES_KEY_FILE}" && -f "${ARTIFACT_AES_KEY_FILE}" ]]; then
-                    cp "${ARTIFACT_AES_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                    chmod 600 "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                    chown root:root "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                fi
-                if [[ -n "${ARTIFACT_SIGNING_PUB_KEY_FILE}" && -f "${ARTIFACT_SIGNING_PUB_KEY_FILE}" ]]; then
-                    cp "${ARTIFACT_SIGNING_PUB_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                    chmod 644 "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                    chown root:root "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                fi
-
-                log_info "Verifying and decrypting infra artifact..."
-                decrypt_artifact "${infra_tmp}" "${DEPLOY_DIR}/artifact-cache/${INFRA_ARTIFACT}" \
-                    "${decrypt_bootstrap}" "${DEPLOY_DIR}/secrets" "${INFRA_SIGNED}" "${INFRA_ENCRYPTED}"
-            else
-                log_info "Staging infra artifact (unsigned, unencrypted)..."
-                decrypt_artifact "${infra_tmp}" "${DEPLOY_DIR}/artifact-cache/${INFRA_ARTIFACT}" \
-                    "${decrypt_bootstrap}" "${DEPLOY_DIR}/secrets" "false" "false"
-            fi
+            log_info "Verifying infra artifact (signed=${INFRA_SIGNED}, encrypted=${INFRA_ENCRYPTED})..."
+            local infra_tar="${DEPLOY_DIR}/artifact-cache/${INFRA_ARTIFACT}"
+            _artifact_verify "${DEPLOY_DIR}" infra "${INFRA_HASH}" "${INFRA_SIGNED}" "${INFRA_ENCRYPTED}" \
+                "${infra_tmp}" "${infra_tmp}.verified" "${ALLOW_DOWNGRADE}" || {
+                log_error "Infra artifact was not accepted — nothing was installed"
+                log_error "Keys are given with --artifact-aes-key-file and --artifact-signing-pub-key-file"
+                rm -f "${infra_tmp}" "${infra_tmp}.verified"
+                exit 1
+            }
+            mv -f "${infra_tmp}.verified" "${infra_tar}"
+            rm -f "${infra_tmp}"
 
             log_info "Extracting infra artifact to ${DEPLOY_DIR}..."
-            tar -xzf "${DEPLOY_DIR}/artifact-cache/${INFRA_ARTIFACT}" -C "${DEPLOY_DIR}"
-            rm -f "${infra_tmp}"
+            tar -xzf "${infra_tar}" -C "${DEPLOY_DIR}"
+            _artifact_record "${DEPLOY_DIR}" infra
             log_info "Infra extracted"
         fi
 
@@ -1023,21 +929,8 @@ main() {
         mkdir -p "${DEPLOY_DIR}/secrets"
         mkdir -p "${DEPLOY_DIR}/bin"
 
-        # F491: Copy artifact crypto keys to secrets/ unconditionally — this must
-        # happen in all modes (including development) so secrets-provision.sh can read
-        # them directly from files rather than requiring .env embedding.  The copy inside
-        # the INFRA_ENCRYPTED block above is retained for the pre-decryption ordering
-        # requirement in production mode; this copy covers development mode.
-        if [[ -n "${ARTIFACT_AES_KEY_FILE}" && -f "${ARTIFACT_AES_KEY_FILE}" ]]; then
-            cp "${ARTIFACT_AES_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-            chmod 600 "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-            log_info "AES key      → secrets/artifact_aes_key.txt"
-        fi
-        if [[ -n "${ARTIFACT_SIGNING_PUB_KEY_FILE}" && -f "${ARTIFACT_SIGNING_PUB_KEY_FILE}" ]]; then
-            cp "${ARTIFACT_SIGNING_PUB_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-            chmod 644 "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-            log_info "Signing key  → secrets/artifact_signing_public_key.pem"
-        fi
+        # F491: secrets-provision.sh reads the keys from these files, in development mode too.
+        _install_artifact_keys "${DEPLOY_DIR}"
 
         log_info "Skeleton created at ${DEPLOY_DIR}"
         log_note "Copy your docker-compose.yml and config directories into ${DEPLOY_DIR}/"
@@ -1082,23 +975,7 @@ main() {
         chown root:root "$gcs_dest"
         log_info "GCS key → secrets/gcs_service_account.json"
 
-        # Crypto keys already copied in Step 3 for infra decryption; ensure they're in place
-        if [[ -n "${ARTIFACT_AES_KEY_FILE}" && -f "${ARTIFACT_AES_KEY_FILE}" ]]; then
-            if [[ ! -f "${DEPLOY_DIR}/secrets/artifact_aes_key.txt" ]]; then
-                cp "${ARTIFACT_AES_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                chmod 600 "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                chown root:root "${DEPLOY_DIR}/secrets/artifact_aes_key.txt"
-                log_info "AES key      → secrets/artifact_aes_key.txt"
-            fi
-        fi
-        if [[ -n "${ARTIFACT_SIGNING_PUB_KEY_FILE}" && -f "${ARTIFACT_SIGNING_PUB_KEY_FILE}" ]]; then
-            if [[ ! -f "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem" ]]; then
-                cp "${ARTIFACT_SIGNING_PUB_KEY_FILE}" "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                chmod 644 "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                chown root:root "${DEPLOY_DIR}/secrets/artifact_signing_public_key.pem"
-                log_info "Signing key  → secrets/artifact_signing_public_key.pem"
-            fi
-        fi
+        _install_artifact_keys "${DEPLOY_DIR}"
 
         log_info "Authenticating Docker to ${AR_REGISTRY}..."
         cat "${GCS_KEY_FILE}" | docker login "${AR_REGISTRY}" \
@@ -1153,6 +1030,7 @@ main() {
 
         local update_args="--trigger bootstrap --always-run-hooks"
         [[ "${FORCE_BOOTSTRAP}" == "true" ]] && update_args="${update_args} --force"
+        [[ "${ALLOW_DOWNGRADE}" == "true" ]] && update_args="${update_args} --allow-downgrade"
 
         bash "${update_site}" "${DEPLOY_DIR}" ${update_args} ||
             {

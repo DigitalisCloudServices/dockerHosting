@@ -1,0 +1,43 @@
+---
+# Host security events to an OTLP endpoint - host-level singleton
+# Managed by dockerHosting - do not edit by hand. Rendered by scripts/setup-security-events.sh.
+#
+# Runs beside the observability agent, whichever provider it is. It sends security events only,
+# so it duplicates nothing the agent sends. Image tag is pinned to the version of the log
+# forwarder in newrelic.compose.template; change both together.
+
+services:
+  security-events:
+    image: fluent/fluent-bit:4.0.14
+    container_name: security-events
+    # No healthcheck: the image has no shell. The heartbeat event is the liveness signal.
+    restart: unless-stopped
+    command: ["-c", "/etc/security-events/security-events.fluent-bit.conf"]
+    # Host networking, so the ufw OUTPUT egress allowlist applies to it;
+    # userns_mode: host is required with it (see newrelic.compose.template).
+    network_mode: host
+    userns_mode: "host"
+    # Not root, and no capability at all: the two groups below own the logs it reads.
+    user: "65532:65532"
+    group_add: ["{{ADM_GID}}", "{{JOURNAL_GID}}"]  # adm, systemd-journal
+    cap_drop: [ALL]
+    security_opt:
+      - "no-new-privileges:true"
+    read_only: true
+    mem_limit: 64m
+    cpus: 0.25
+    volumes:
+      # The folder, not the files: a rotated file is a new file.
+      - "/var/log:/host/log:ro"
+      - "/etc/localtime:/etc/localtime:ro"
+      - "/etc/ssl/certs/ca-certificates.crt:/etc/ssl/certs/ca-certificates.crt:ro"
+      - "./conf:/etc/security-events:ro"
+      # Read positions and undelivered events.
+      - "./state:/state"
+    env_file:
+      - /etc/observability/security-events.env
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

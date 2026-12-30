@@ -138,7 +138,9 @@ test-traefik: check-deps
 test-lib: check-deps
 	@echo "Running lib/ script tests..."
 	@bats --recursive tests/lib/ tests/test_compose_overlays.bats tests/test_blue_green.bats \
-		tests/test_gateway_switch.bats tests/test_kong_port.bats tests/test_gateway_live_port.bats
+		tests/test_gateway_switch.bats tests/test_gateway_replace.bats tests/test_gateway_client_auth.bats \
+		tests/test_kong_port.bats tests/test_gateway_live_port.bats \
+		tests/test_channel_trust.bats
 
 test-syntax: check-deps
 	@echo "Running syntax checks..."
@@ -199,7 +201,8 @@ test-run-report: check-deps
 test-install-observability: check-deps
 	@echo "Running install-observability tests..."
 	@bats tests/test_install_observability.bats tests/test_nri_mysql_docker.bats \
-		tests/test_slowlog_forwarder.bats tests/test_setup_slowlog_forwarding.bats
+		tests/test_slowlog_forwarder.bats tests/test_setup_slowlog_forwarding.bats \
+		tests/test_security_events.bats tests/test_security_events_e2e.bats
 
 test-configure-observability-egress: check-deps
 	@echo "Running configure-observability-egress tests..."
