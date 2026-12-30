@@ -1,6 +1,6 @@
 # UK Cyber Essentials Plus
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -88,8 +88,8 @@ The five CE+ control areas assessed against this server infrastructure:
 | DDoS protection | ✓ | Cloudflare L3/L4/L7 at internet perimeter |
 | WAF at internet boundary | ✓ | Cloudflare WAF + OWASP managed ruleset; ModSecurity in DMZ |
 | No unnecessary internet-exposed services | ~ | Restricting SSH to a VPN/bastion depends on the external Edge Firewall — **validate per deployment** |
-| Docker container egress controlled | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy, data centre controls) are assumed to be in place — **validate per deployment**; host-level control tracked as [gaps.md](gaps.md) G1 |
-| Traefik dashboard access control | Under review | BasicAuth is mandatory, with a cryptographically random password (`openssl rand -hex 20`; 20 bytes = 160 bits of entropy, between AES-128 and AES-256 in key strength) bcrypt-hashed, generated at install time by `install-traefik.sh`. Not fully met; under review — see [gaps.md](gaps.md) G2. Use the dashboard only from the host itself |
+| Docker container egress controlled | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy, data centre controls) are assumed to be in place — **validate per deployment**; host-level control tracked as G1 in the private gap register |
+| Traefik dashboard access control | Under review | BasicAuth is mandatory, with a cryptographically random password (`openssl rand -hex 20`; 20 bytes = 160 bits of entropy, between AES-128 and AES-256 in key strength) bcrypt-hashed, generated at install time by `install-traefik.sh`. Not fully met; under review — see G2 in the private gap register. Use the dashboard only from the host itself |
 
 **Firewalls: Good.** Perimeter is strong. Docker container egress is uncontrolled at the host level; assumed mitigated by platform/network-level controls pending deployment-specific validation (G1). Dashboard access is under review (G2).
 
@@ -105,7 +105,7 @@ The five CE+ control areas assessed against this server infrastructure:
 | SSH hardened | ✓ | Key-only auth, no root login, strong AEAD ciphers, no forwarding — `harden-ssh.sh` |
 | Docker daemon hardened | ✓ | `icc=false`, seccomp default, logging, live-restore — `harden-docker.sh` |
 | AppArmor MAC on all containers | ✓ | docker-default profile enforced — `setup-apparmor.sh` |
-| Container capability restriction | Under review | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`. Deployed sites: set it in each project's own compose file. Not fully met; under review — see [gaps.md](gaps.md) G15 |
+| Container capability restriction | Under review | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`. Deployed sites: set it in each project's own compose file. Not fully met; under review — see G15 in the private gap register |
 | Encryption at rest | ✓ (at correct layers) | Block device (VM hypervisor); application-layer (applications) |
 
 **Secure Configuration: Good.** Host hardening is thorough. Container capability limits are under review (G15).
@@ -115,7 +115,7 @@ The five CE+ control areas assessed against this server infrastructure:
 | Control | Status | Detail |
 |---|---|---|
 | Unique accounts per administrator | ✓ | Per-site dedicated users; no shared accounts |
-| Least privilege | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Least privilege | Under review | Not fully met; under review — see G13 in the private gap register |
 | Account lockout | ✓ | PAM pam_faillock: 5 attempts → 15-min lockout |
 | Root login disabled | ✓ | `PermitRootLogin no` in SSH configuration |
 | Password authentication disabled | ✓ | `PasswordAuthentication no`; key-only SSH |
@@ -130,9 +130,9 @@ The five CE+ control areas assessed against this server infrastructure:
 | Web-layer malware / threat filtering | ✓ | Cloudflare WAF + ModSecurity WAF at perimeter; malicious web traffic blocked before reaching host |
 | Mandatory access control | ✓ | AppArmor docker-default profile confines all containers — `setup-apparmor.sh` |
 | Automatic OS security updates | ✓ | `unattended-upgrades` applies security patches daily — `setup-auto-updates.sh` |
-| Container image vulnerability scanning | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
-| Signed and verified software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see [gaps.md](gaps.md) G12 |
-| File integrity monitoring | ~ | AIDE daily check, logged to `/var/log/aide/` — `setup-aide.sh`. Alerting is under review, see [gaps.md](gaps.md) G14 |
+| Container image vulnerability scanning | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
+| Signed and verified software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see G12 in the private gap register |
+| File integrity monitoring | ~ | AIDE daily check, logged to `/var/log/aide/` — `setup-aide.sh`. Alerting is under review, see G14 in the private gap register |
 | USB / removable media blacklisting | ✓ Optional | usb-storage, FireWire, and Thunderbolt modules blacklisted — `harden-usb.sh`; prompted during `setup.sh` |
 | Host-level anti-malware (AV) | Architectural exception | See below |
 
@@ -153,7 +153,7 @@ The compensating control stack is:
 - **Cloudflare WAF + ModSecurity**: filters web-layer malicious content at the perimeter
 - **Automatic OS updates**: keeps the host OS free of known OS-level vulnerabilities
 
-This position should be presented to a CE+ assessor with the compensating control evidence. Whether an individual assessor accepts this depends on their interpretation of the CE+ technical guidance. If a CE+ certificate is required and the assessor requires a host AV product regardless, ClamAV installation is a P2 remediation item tracked in [gaps.md](gaps.md).
+This position should be presented to a CE+ assessor with the compensating control evidence. Whether an individual assessor accepts this depends on their interpretation of the CE+ technical guidance. If a CE+ certificate is required and the assessor requires a host AV product regardless, ClamAV installation is a P2 remediation item tracked in the private gap register.
 
 ### 5. Patch Management
 
@@ -161,7 +161,7 @@ This position should be presented to a CE+ assessor with the compensating contro
 |---|---|---|
 | OS security patches applied within 14 days | ✓ | `unattended-upgrades` applies security patches daily — `setup-auto-updates.sh` |
 | Application / container patches | ✓ | CI/CD blue/green deployment pipeline delivers updated container images |
-| Container base image vulnerability gating | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Container base image vulnerability gating | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
 | Cloudflare edge software patching | ✓ | Vendor-managed; Cloudflare's responsibility |
 | Automated container image rebuild on upstream patch | ~ | Our own images are checked for base image changes every week. Getting a new image onto a host still needs an update there |
 
@@ -173,14 +173,14 @@ This position should be presented to a CE+ assessor with the compensating contro
 
 CE+ certification requires engagement with an IASME-accredited Certification Body and represents an ongoing annual commitment. It is appropriate when a certificate is required for a specific contract or regulatory purpose.
 
-The primary technical differences between the current state and CE+ certification readiness are the items under review (G2 and G11 to G15 in [gaps.md](gaps.md)), and:
+The primary technical differences between the current state and CE+ certification readiness are the items under review (G2 and G11 to G15 in the private gap register), and:
 
 1. **Docker container egress at host level** (G1): Planned remediation; platform/network-level controls assumed in place but require deployment-specific validation before relying on them as a compensating control
 2. **Host anti-malware** (architectural position): If an assessor insists on a host AV product, ClamAV installation is tracked as a contingency P2 item
 
 The security architecture actually exceeds CE+ expectations in several areas (four-layer perimeter, post-quantum key exchange), provided the external layers are confirmed for the deployment. An assessor would need to understand the architecture to appreciate this; providing an evidence pack and architecture diagram before assessment day is essential.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

@@ -1,6 +1,6 @@
 # UK NCSC Cloud Security Principles
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -108,8 +108,8 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 |---|---|---|
 | Physical security | Out of scope | Datacenter responsibility |
 | Host OS hardening | ✓ | Comprehensive hardening: kernel sysctl, SSH, PAM, AppArmor, shared memory |
-| Container image security | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
-| File integrity monitoring | ~ | AIDE daily batch; real-time FIM not implemented — see [gaps.md](gaps.md) G4 |
+| Container image security | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
+| File integrity monitoring | ~ | AIDE daily batch; real-time FIM not implemented — see G4 in the private gap register |
 | Resilience and recovery | ✓ | IaC rebuild in ~20 min; Cloudflare DDoS for availability; external application data replication |
 | Data resilience | ✓ (at appropriate layers) | Block device encryption at VM hypervisor; application-layer encryption and backup |
 
@@ -117,9 +117,9 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 
 | Area | Status | Detail |
 |---|---|---|
-| Per-site user isolation | Under review | Dedicated OS user per site with a `nologin` shell. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Per-site user isolation | Under review | Dedicated OS user per site with a `nologin` shell. Not fully met; under review — see G13 in the private gap register |
 | Container network isolation | ✓ | `icc=false` prevents inter-container communication across bridges; per-site networks |
-| Privilege separation | Under review | No shared admin accounts. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Privilege separation | Under review | No shared admin accounts. Not fully met; under review — see G13 in the private gap register |
 | Docker userns-remap | Optional | Available as additional kernel-level isolation; prompted during `setup.sh` |
 
 ### Principle 4 — Governance Framework (~)
@@ -135,7 +135,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 | Area | Status | Detail |
 |---|---|---|
 | Vulnerability management | ~ | `unattended-upgrades` daily OS patches; our own images are scanned when they are built (G11) |
-| Security monitoring | Under review | auditd (28+ rules) and fail2ban; NewRelic infrastructure agent optional. Not fully met; under review — see [gaps.md](gaps.md) G10 and G14 |
+| Security monitoring | Under review | auditd (28+ rules) and fail2ban; NewRelic infrastructure agent optional. Not fully met; under review — see G10 and G14 in the private gap register |
 | Protective monitoring | ~ | Cloudflare WAF + ModSecurity real-time web attack detection where in place; AIDE daily FIM, logged locally |
 | Configuration management | ✓ | Full IaC; all configuration is version-controlled code; immutable auditd rules |
 | Incident response capability | ~ | Detection tooling in place; no formal incident response runbooks (organisational) |
@@ -154,15 +154,15 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 |---|---|---|
 | Infrastructure as Code | ✓ | All configuration is version-controlled code; no manual server changes |
 | Automated testing | ✓ | BATS test suite (973 tests at `26b04e8`); syntax validation in scripts (`sshd -t`, `visudo -c`) |
-| CI/CD validation | Under review | shellcheck in CI. Not fully met; under review — see [gaps.md](gaps.md) G12 |
+| CI/CD validation | Under review | shellcheck in CI. Not fully met; under review — see G12 in the private gap register |
 | Secure defaults | ✓ | All scripts default to restrictive configuration; optional controls prompted interactively |
 
 ### Principle 8 — Supply Chain Security (✓)
 
 | Area | Status | Detail |
 |---|---|---|
-| Container image vulnerability scanning | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
-| Signed software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see [gaps.md](gaps.md) G12 |
+| Container image vulnerability scanning | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
+| Signed software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see G12 in the private gap register |
 | OS package integrity | ✓ | APT with signed repositories; `unattended-upgrades` applies only trusted packages |
 | Image signing at container layer | Under review | Our own images are signed when they are built — see [cis-docker.md](cis-docker.md) and G11 |
 
@@ -171,7 +171,7 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 | Area | Status | Detail |
 |---|---|---|
 | Authentication controls | ✓ | SSH key-only; no password authentication; `PasswordAuthentication no` |
-| Access model | Under review | Per-site users. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Access model | Under review | Per-site users. Not fully met; under review — see G13 in the private gap register |
 | Account lockout | ✓ | PAM pam_faillock: 5 attempts → 15-min lockout; fail2ban progressive bans |
 | Unique identities | ✓ | Dedicated per-site users; no shared accounts |
 | Root login disabled | ✓ | `PermitRootLogin no`; root access requires sudo from named account |
@@ -190,8 +190,8 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 |---|---|---|
 | Internet-facing boundary | ✓ (assumed) | Cloudflare → Edge Firewall → ModSecurity → UFW. Only UFW is set up by these scripts; the other layers are assumed — **validate per deployment** |
 | No unnecessary internet exposure | ~ | Hiding SSH from the internet depends on the external Edge Firewall — **validate per deployment** |
-| Container egress | ~ | Docker bypasses UFW at host level; platform-level and network-level external controls assumed in place — **validate per deployment** — see [gaps.md](gaps.md) G1 |
-| Traefik management port 8080 | Under review | BasicAuth with `openssl rand -hex 20` password (160-bit entropy, bcrypt-hashed). Not fully met; under review — see [gaps.md](gaps.md) G2 |
+| Container egress | ~ | Docker bypasses UFW at host level; platform-level and network-level external controls assumed in place — **validate per deployment** — see G1 in the private gap register |
+| Traefik management port 8080 | Under review | BasicAuth with `openssl rand -hex 20` password (160-bit entropy, bcrypt-hashed). Not fully met; under review — see G2 in the private gap register |
 
 ### Principle 12 — Secure Service Administration (✓)
 
@@ -208,8 +208,8 @@ The architecture maps strongly onto Principles 1 (data in transit), 2 (asset pro
 |---|---|---|
 | Audit logging (operator) | ~ | auditd provides an audit trail for operators |
 | Customer-accessible audit logs | ~ | No customer-facing audit portal; application access logs available per-site if configured |
-| Log integrity | Under review | Immutable auditd ruleset (`-e 2`). Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| Log retention | Under review | Local rotation. Not fully met; under review — see [gaps.md](gaps.md) G5 |
+| Log integrity | Under review | Immutable auditd ruleset (`-e 2`). Not fully met; under review — see G10 in the private gap register |
+| Log retention | Under review | Local rotation. Not fully met; under review — see G5 in the private gap register |
 
 ### Principle 14 — Secure Use of the Service (~)
 
@@ -229,7 +229,7 @@ For Principles 4, 6 and 14, the gaps are primarily organisational documentation 
 
 If G-Cloud supplier registration or a formal NCSC Cloud Security Principles assessment is required, the primary preparation work is: documenting a governance framework (Principle 4), customer-facing security guidance documentation (Principle 14), and considering whether a customer audit portal is in scope (Principle 13).
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

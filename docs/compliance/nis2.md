@@ -1,6 +1,6 @@
 # UK NIS Regulations / EU NIS2 Directive
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -95,8 +95,8 @@ Technical measures from this list are assessed below. Organisational measures (p
 | Web-layer attack detection | ✓ | Cloudflare WAF + ModSecurity in real time |
 | Infrastructure anomaly detection | ~ | NewRelic infrastructure agent (metrics, process monitoring) where installed (optional); alerts are set up in the NewRelic account |
 | SSH brute-force detection | ✓ | fail2ban with progressive bans. Alerting is under review (G14) |
-| Audit event shipping (off-host) | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| File integrity detection | ~ | AIDE daily batch; real-time FIM not implemented (G4). Alerting is under review — see [gaps.md](gaps.md) G14 |
+| Audit event shipping (off-host) | Under review | Not fully met; under review — see G10 in the private gap register |
+| File integrity detection | ~ | AIDE daily batch; real-time FIM not implemented (G4). Alerting is under review — see G14 in the private gap register |
 | Real-time host IDS | ✗ | Syscall/kernel-level IDS not implemented; NewRelic metrics are not an IDS |
 | Formal incident response runbooks | Out of scope | Organisational deliverable |
 
@@ -112,8 +112,8 @@ Technical measures from this list are assessed below. Organisational measures (p
 
 | Area | Status | Detail |
 |---|---|---|
-| Container image vulnerability management | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
-| Signed software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see [gaps.md](gaps.md) G12 |
+| Container image vulnerability management | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
+| Signed software delivery | Under review | CI/CD delivers encrypted, signed artefacts. Not fully met; under review — see G12 in the private gap register |
 | Image signing at container layer | Under review | Our own images are signed when they are built — see [cis-docker.md](cis-docker.md) and G11 |
 
 ### Security in Acquisition, Development, and Maintenance
@@ -129,7 +129,7 @@ Technical measures from this list are assessed below. Organisational measures (p
 |---|---|---|
 | Assessment tooling available | ✓ | lynis, docker-bench-security available for on-demand assessment |
 | NewRelic dashboards | ~ | Infrastructure monitoring where the optional agent is installed; dashboards are created in the NewRelic account |
-| Scheduled assessment cadence | ~ | No scheduled quarterly lynis/docker-bench runs — see [gaps.md](gaps.md) |
+| Scheduled assessment cadence | ~ | No scheduled quarterly lynis/docker-bench runs — see the private gap register |
 
 ### Cryptography
 
@@ -145,7 +145,7 @@ Technical measures from this list are assessed below. Organisational measures (p
 | Area | Status | Detail |
 |---|---|---|
 | Access control policy | ~ | Key-only SSH; PAM password policy + lockout; per-site system users. Under review (G13) |
-| Least privilege | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Least privilege | Under review | Not fully met; under review — see G13 in the private gap register |
 | Admin account management | ✓ | No shared admin accounts; dedicated per-site users |
 
 ### MFA and Continuous Authentication
@@ -182,7 +182,7 @@ The formal organisational obligations of NIS2 (registration with competent autho
 
 Real-time host IDS (e.g., Wazuh HIDS) would improve the incident detection posture but represents a significant operational investment — alert tuning, false positive management, ongoing maintenance. Closing G10 and G14 comes first. Wazuh remains a P3 future consideration as the fleet grows.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

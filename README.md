@@ -6,7 +6,7 @@ Server setup and deployment automation for Debian Trixie servers hosting Docker-
 
 > **Upgrading an existing host:** TLS 1.3 + post-quantum key exchange, verified backend TLS and the RSA deprecation are applied by re-running `setup.sh`; the manual steps are in [docs/upgrading-pq-crypto.md](docs/upgrading-pq-crypto.md).
 
-> **Security posture:** See [docs/compliance.md](docs/compliance.md) for a mapping of controls against ISO 27001:2022, CIS Benchmarks (Linux + Docker), and NIST SP 800-53, and [docs/compliance/gaps.md](docs/compliance/gaps.md) for the open gaps.
+> **Security posture:** See [docs/compliance.md](docs/compliance.md) for a mapping of controls against ISO 27001:2022, CIS Benchmarks (Linux + Docker), and NIST SP 800-53, and the private gap register for the open gaps.
 
 ## Purpose
 
@@ -278,7 +278,7 @@ The backend's own minimum TLS version is set by the site (e.g. Kong's `KONG_SSL_
 
 The Traefik dashboard answers at `http://127.0.0.1:8080` on the host.
 
-> **Use the dashboard and its API only from the host itself**, for example with `curl`. In the firewall in front of the host, allow only the ports that you publish (normally 80 and 443). Access control for the dashboard is under review ([gaps.md](docs/compliance/gaps.md) G2).
+> **Use the dashboard and its API only from the host itself**, for example with `curl`. In the firewall in front of the host, allow only the ports that you publish (normally 80 and 443). Access control for the dashboard is under review (G2 in the private gap register).
 
 The password is stored as a bcrypt hash (`mkpasswd`, from the `whois` package); an older apr1 (MD5-based) hash is re-hashed in place on the next run, without changing the password.
 
@@ -670,7 +670,7 @@ See [docs/compliance.md](docs/compliance.md) for full framework mapping (ISO 270
 ### Email Notifications
 - Lightweight SMTP relay using msmtp
 - Delivery of mail sent to root: cron job output, and errors from unattended-upgrades
-- For fail2ban and AIDE, see [gaps.md](docs/compliance/gaps.md) G14
+- For fail2ban and AIDE, see G14 in the private gap register
 - Configurable smarthost (Gmail, SendGrid, etc.)
 - Secure credential storage
 
@@ -839,7 +839,7 @@ To roll back to an older build, run the updater by hand with `--allow-downgrade`
 
 Only the ML-DSA-87 and ECDSA P-384 signatures cover the manifest. On a host that has just an RSA key none of these three checks is made, and the updater warns on every install. Add the other keys as described next.
 
-> Restrict write access to the artifact bucket to the CI pipeline, and monitor it. Artifact verification is not fully met and is under review ([gaps.md](docs/compliance/gaps.md) G12).
+> Restrict write access to the artifact bucket to the CI pipeline, and monitor it. Artifact verification is not fully met and is under review (G12 in the private gap register).
 
 #### Signing keys (post-quantum migration)
 
@@ -851,7 +851,7 @@ The signing public key file (`<deploy-dir>/secrets/artifact_signing_public_key.p
 | ECDSA P-384 / SHA-384 | `signature.ecdsa-p384.sig` | `manifest.json` | Target (paired with ML-DSA) |
 | RSA / SHA-256 | `signature.sig` | `payload.enc` | Deprecated — warns |
 
-Every configured key must verify when an artifact is checked. ML-DSA needs OpenSSL 3.5 or later, which Debian 13 ships. For the state of this control, see G12 in [gaps.md](docs/compliance/gaps.md).
+Every configured key must verify when an artifact is checked. ML-DSA needs OpenSSL 3.5 or later, which Debian 13 ships. For the state of this control, see G12 in the private gap register.
 
 Upgrading a running host in place:
 

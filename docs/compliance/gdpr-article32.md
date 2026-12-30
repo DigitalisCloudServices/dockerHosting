@@ -1,6 +1,6 @@
 # GDPR / UK GDPR — Article 32 Technical Measures
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -103,21 +103,21 @@ The main limitations are: pseudonymisation is application-level (not addressable
 
 | Control | Status | Detail |
 |---|---|---|
-| Access control | Under review | SSH key-only; per-site system users; no shared accounts. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Access control | Under review | SSH key-only; per-site system users; no shared accounts. Not fully met; under review — see G13 in the private gap register |
 | MFA for administrative access | ✓ (at access layer) | MFA enforced at VPN/bastion; host TOTP available as defence-in-depth (`setup-ssh-mfa.sh`) |
 | Network isolation | ✓ | `icc=false`; per-site Docker networks; UFW default-deny; four-layer internet perimeter |
 | Log confidentiality | ✓ | auditd logs readable only by root and the `adm` group |
-| Container egress | ~ | Docker bypasses UFW at host level; platform-level external controls assumed — **validate per deployment** — see [gaps.md](gaps.md) G1 |
+| Container egress | ~ | Docker bypasses UFW at host level; platform-level external controls assumed — **validate per deployment** — see G1 in the private gap register |
 
 **Integrity**
 
 | Control | Status | Detail |
 |---|---|---|
 | Audit logging | ✓ | auditd 28+ rules capture all admin actions, file changes, network changes, Docker events |
-| Immutable audit log | Under review | Immutable auditd ruleset (`-e 2`; a change requires a reboot). Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| Off-host log shipping | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| File integrity monitoring | ~ | AIDE daily batch; real-time FIM not implemented — see [gaps.md](gaps.md) G4 |
-| Software integrity at deploy | Under review | Artefacts are signed and encrypted in CI. Not fully met; under review — see [gaps.md](gaps.md) G11 and G12 |
+| Immutable audit log | Under review | Immutable auditd ruleset (`-e 2`; a change requires a reboot). Not fully met; under review — see G10 in the private gap register |
+| Off-host log shipping | Under review | Not fully met; under review — see G10 in the private gap register |
+| File integrity monitoring | ~ | AIDE daily batch; real-time FIM not implemented — see G4 in the private gap register |
+| Software integrity at deploy | Under review | Artefacts are signed and encrypted in CI. Not fully met; under review — see G11 and G12 in the private gap register |
 
 **Availability and Resilience**
 
@@ -134,7 +134,7 @@ The main limitations are: pseudonymisation is application-level (not addressable
 |---|---|---|
 | Infrastructure recovery | ✓ | Cattle model: full server recovery via `setup.sh` in ~20 min from any Debian Trixie host |
 | Application data recovery | ✓ (at correct layer) | External application-layer backup and replication; data does not depend on host survival |
-| Local volume data | ~ | Known transitional risk: Docker workloads using local volumes are not covered by the IaC recovery model — see [gaps.md](gaps.md) G7 |
+| Local volume data | ~ | Known transitional risk: Docker workloads using local volumes are not covered by the IaC recovery model — see G7 in the private gap register |
 
 ### Article 32(1)(d) — Regular Testing, Assessing, and Evaluating
 
@@ -142,7 +142,7 @@ The main limitations are: pseudonymisation is application-level (not addressable
 |---|---|---|
 | Security assessment tooling | ✓ | lynis, docker-bench-security, Trivy available for on-demand assessment |
 | Continuous vulnerability assessment | ~ | Our own images are scanned when they are built and weekly (G11). `unattended-upgrades` daily OS patch |
-| Scheduled assessment cadence | ~ | No scheduled quarterly scan (lynis/docker-bench) — see [gaps.md](gaps.md) G6 |
+| Scheduled assessment cadence | ~ | No scheduled quarterly scan (lynis/docker-bench) — see G6 in the private gap register |
 | BATS automated test suite | ✓ | 973 tests at `26b04e8`, covering the hardening and deployment scripts |
 
 ### Breach Detection Capability
@@ -187,7 +187,7 @@ For hosted applications processing personal data, the key action for the deployi
 3. Confirm block device encryption is in place at the VM hypervisor layer (currently assumed)
 4. Close the audit log retention items (G5, G10, C1) to support breach investigation and audit obligations
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

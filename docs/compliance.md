@@ -1,6 +1,6 @@
 # Security Compliance Posture
 
-> **Audit note, 2026-12-23.** The scores on this page date from 2026-05-03 and have not been recalculated. All of them are **to be re-scored**, because some controls that they count are not fully met. Those are under review as G2, G5 and G10 to G15 in [gaps.md](compliance/gaps.md). See also [Changes the scores do not cover](#changes-the-scores-do-not-cover) below.
+> **Audit note, 2026-12-23.** The scores on this page date from 2026-05-03 and have not been recalculated. All of them are **to be re-scored**, because some controls that they count are not fully met. Those are under review as G2, G5 and G10 to G15 in the private gap register. See also [Changes the scores do not cover](#changes-the-scores-do-not-cover) below.
 
 Proactive posture tracking for dockerHosting against major compliance frameworks. Not a certification programme — intended as internal best-practice evidence and auditor-ready documentation.
 
@@ -29,11 +29,11 @@ The Cloudflare, Edge Firewall and ModSecurity layers are assumed, not built or c
 
 Administrative access is assumed to go through a site VPN or dedicated SSH bastion hosts, with MFA enforced there and SSH hidden from the internet by the Edge Firewall. These layers are external to the scripts. Confirm them for each deployment.
 
-CI/CD pipelines are meant to use a read-only service account on the host side. CI signs and encrypts the deployable artefacts. Verification on the host is not fully met and is under review ([gaps.md](compliance/gaps.md) G12). Restrict write access to the artifact bucket to the CI pipeline.
+CI/CD pipelines are meant to use a read-only service account on the host side. CI signs and encrypts the deployable artefacts. Verification on the host is not fully met and is under review (G12 in the private gap register). Restrict write access to the artifact bucket to the CI pipeline.
 
 ### Host Model
 
-These hosts are designed as cattle — the foundational layer of a fleet intended to migrate toward Kubernetes. The OS layer is stateless. Docker workloads may use local volumes (a known transitional risk tracked in [gaps.md](compliance/gaps.md)); no application data of record lives at the OS layer. Recovery is IaC re-deployment from `setup.sh` combined with application state from external replication.
+These hosts are designed as cattle — the foundational layer of a fleet intended to migrate toward Kubernetes. The OS layer is stateless. Docker workloads may use local volumes (a known transitional risk tracked in the private gap register); no application data of record lives at the OS layer. Recovery is IaC re-deployment from `setup.sh` combined with application state from external replication.
 
 ### Encryption at Rest
 
@@ -64,7 +64,6 @@ These scripts configure the host OS and Docker daemon on Debian Trixie. They do 
 | Document | Purpose |
 |---|---|
 | [sbom.md](sbom.md) | Software Bill of Materials — full component inventory with versions, sources, and licenses |
-| [compliance/gaps.md](compliance/gaps.md) | Open technical gaps, risk ratings, and remediation priorities |
 
 ---
 
@@ -172,7 +171,7 @@ For a host running the full dockerHosting baseline, a configuration review or au
 
 Open technical gaps, risk ratings, priorities, and deferral rationale are maintained separately to keep framework assessments clean.
 
-→ [gaps.md](compliance/gaps.md)
+→ Tracked in a private gap register.
 
 ---
 

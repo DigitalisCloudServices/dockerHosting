@@ -1,6 +1,6 @@
 # PCI DSS v4.0 — Conditional Scope
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -85,7 +85,7 @@ The main blockers for PCI attestation are: Docker container egress at host level
 | 1.2.1 — Inbound deny-default | ✓ | UFW default deny; Cloudflare + Edge FW at internet boundary |
 | 1.2.2 — Outbound filtered | ✓ | UFW egress allow-list for host processes |
 | 1.3.1 — Restrict inbound to CDE | ~ | UFW default deny; public ports set by `DH_FIREWALL_INBOUND_PORTS` (`configure-firewall.sh`). Limiting SSH to a VPN/bastion depends on the external Edge Firewall — **validate per deployment** |
-| 1.3.2 — Restrict outbound from CDE | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy) are assumed to restrict container outbound — **validate per deployment**; host-level control tracked as [gaps.md](gaps.md) G1 |
+| 1.3.2 — Restrict outbound from CDE | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy) are assumed to restrict container outbound — **validate per deployment**; host-level control tracked as G1 in the private gap register |
 | 1.4.1 — Controls between trusted/untrusted networks | ✓ | Cloudflare → Edge FW → ModSecurity → UFW — layered boundary |
 | 1.5.1 — Security controls for untrusted network connections | ✓ | Cloudflare as internet DMZ; SSH hardened; no direct host exposure for web |
 
@@ -97,7 +97,7 @@ The main blockers for PCI attestation are: Docker container egress at host level
 |---|---|---|
 | 2.2.1 — Hardening standards per component type | ✓ | Extensive hardening scripts for kernel, SSH, Docker, PAM, AppArmor |
 | 2.2.4 — Only necessary services / functions enabled | ✓ | Docker-only model; `NoNewPrivileges=true`, `PrivateTmp=true` in systemd |
-| 2.2.7 — All non-console admin access encrypted | Under review | Administrative access is by SSH. Not fully met; under review — see [gaps.md](gaps.md) G2 |
+| 2.2.7 — All non-console admin access encrypted | Under review | Administrative access is by SSH. Not fully met; under review — see G2 in the private gap register |
 | 2.3.1 — Wireless environments | N/A | No wireless; server deployment |
 
 **Req 2: Partial.** 2.2.7 is under review (G2).
@@ -136,14 +136,14 @@ For this architecture, the compensating control position is:
 - **Cloudflare WAF + ModSecurity**: Blocks malicious web content at the perimeter before it reaches the host.
 - **AppArmor on host OS**: MAC policy constrains processes on the host OS itself.
 
-A PCI QSA may accept this compensating control argument under PCI DSS v4.0's customised approach provisions (section 3.3), or may require a formal Compensating Control Worksheet (CCW). If a QSA insists on a host AV product regardless, ClamAV installation is tracked as a contingency item in [gaps.md](gaps.md).
+A PCI QSA may accept this compensating control argument under PCI DSS v4.0's customised approach provisions (section 3.3), or may require a formal Compensating Control Worksheet (CCW). If a QSA insists on a host AV product regardless, ClamAV installation is tracked as a contingency item in the private gap register.
 
 ### Requirement 6 — Develop and Maintain Secure Systems
 
 | Control | Status | Detail |
 |---|---|---|
 | 6.3.1 — Vulnerability management process | ~ | `unattended-upgrades` daily; our own images are scanned when they are built; on-demand report on the host (`run-report.sh`) |
-| 6.3.3 — All components protected from known vulnerabilities | Under review | OS: daily patches. Our own images: scanned when they are built. Cloudflare: vendor-managed. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| 6.3.3 — All components protected from known vulnerabilities | Under review | OS: daily patches. Our own images: scanned when they are built. Cloudflare: vendor-managed. Not fully met; under review — see G11 in the private gap register |
 | 6.4.1 — Public-facing web apps address common vulnerabilities | ✓ | Cloudflare WAF + ModSecurity + Traefik security headers |
 | 6.4.2 — WAF or DAST for public-facing web applications | ✓ | **Closed** — Cloudflare WAF (OWASP managed ruleset) + ModSecurity WAF |
 
@@ -153,8 +153,8 @@ A PCI QSA may accept this compensating control argument under PCI DSS v4.0's cus
 
 | Control | Status | Detail |
 |---|---|---|
-| 7.2.1 — Access based on least privilege | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
-| 7.2.2 — Access assigned based on job function | Under review | Each site has its own system user with a `nologin` shell. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| 7.2.1 — Access based on least privilege | Under review | Not fully met; under review — see G13 in the private gap register |
+| 7.2.2 — Access assigned based on job function | Under review | Each site has its own system user with a `nologin` shell. Not fully met; under review — see G13 in the private gap register |
 | 8.2.1 — Unique IDs for all users | ✓ | Dedicated per-site users; no shared accounts |
 | 8.3.4 — Invalid auth attempts locked | ✓ | PAM pam_faillock: 5 attempts → 15-min lockout; fail2ban progressive bans |
 | 8.3.6 — Minimum password complexity | ✓ | PAM: 14 chars, uppercase/lowercase/digit/special, 5-password history |
@@ -168,12 +168,12 @@ A PCI QSA may accept this compensating control argument under PCI DSS v4.0's cus
 |---|---|---|
 | 10.2.1 — Audit logs for specified events | ✓ | auditd 28+ rules: auth, privilege escalation, file changes, network, Docker |
 | 10.2.2 — Audit logs with required fields | ✓ | auditd captures timestamp, event type, subject, action, outcome |
-| 10.3.2 — Audit logs protected from destruction | Under review | Immutable auditd ruleset (`-e 2`). Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| 10.3.3 — Audit logs backed up to remote log server | Under review | Previously recorded as closed. Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| 10.4.1 — Log review at least daily | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| 10.5.1 — Retain logs for 12 months, 3 months accessible | Under review | Local rotation. Not fully met; under review — see [gaps.md](gaps.md) G5 and G10 |
+| 10.3.2 — Audit logs protected from destruction | Under review | Immutable auditd ruleset (`-e 2`). Not fully met; under review — see G10 in the private gap register |
+| 10.3.3 — Audit logs backed up to remote log server | Under review | Previously recorded as closed. Not fully met; under review — see G10 in the private gap register |
+| 10.4.1 — Log review at least daily | Under review | Not fully met; under review — see G10 in the private gap register |
+| 10.5.1 — Retain logs for 12 months, 3 months accessible | Under review | Local rotation. Not fully met; under review — see G5 and G10 in the private gap register |
 | 10.6.1 — Time synchronisation | ✓ | chrony with ≥2 agreeing pool sources |
-| 10.7.1 — Failures of security controls detected and reported | Under review | Not fully met; under review — see [gaps.md](gaps.md) G14 |
+| 10.7.1 — Failures of security controls detected and reported | Under review | Not fully met; under review — see G14 in the private gap register |
 
 **Req 10: Partial.** Audit events are recorded on the host. Off-host copies, retention, review and alerting are under review (G5, G10, G14).
 
@@ -181,7 +181,7 @@ A PCI QSA may accept this compensating control argument under PCI DSS v4.0's cus
 
 | Control | Status | Detail |
 |---|---|---|
-| 11.2.1 — Internal vulnerability scans quarterly | ~ | lynis and docker-bench-security available; not yet scheduled quarterly — see [gaps.md](gaps.md) |
+| 11.2.1 — Internal vulnerability scans quarterly | ~ | lynis and docker-bench-security available; not yet scheduled quarterly — see the private gap register |
 | 11.2.2 — External vulnerability scans quarterly by PCI ASV | ✗ | Requires third-party PCI SSC Approved Scanning Vendor engagement |
 | 11.3.1 — External penetration test annually | ✗ | Requires CREST-accredited provider engagement |
 | 11.3.2 — Internal penetration test annually | ✗ | Requires qualified internal or external resource |
@@ -214,7 +214,7 @@ Full PCI attestation requires:
 
 These are ongoing operational and vendor commitments that cannot be met by infrastructure scripts. If CDE scope is determined to apply, the primary infrastructure work is: adding host-level container egress control (G1; platform/network-level compensating controls assumed in place — validate first), closing the items under review (G2, G5, G10, G13), and either accepting the Req 5 architectural position with a CCW or installing ClamAV as a contingency.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

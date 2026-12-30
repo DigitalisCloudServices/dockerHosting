@@ -1,6 +1,6 @@
 # SOC 2 — Trust Service Criteria
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -89,7 +89,7 @@ CC1–CC5 (control environment, risk assessment, policies and procedures) are or
 | CC6.1 — Restrict logical access using authorised credentials | ✓ | SSH key-only; PAM 14-char complexity + history; no password login |
 | CC6.1 — Multi-factor authentication | ✓ (at access layer) | MFA at VPN/bastion before SSH is network-reachable; host TOTP available as defence-in-depth |
 | CC6.1 — Encryption for data at rest | ✓ (at correct layers) | VM hypervisor block device encryption; application-layer encryption |
-| CC6.2 — Control access to authorised users | Under review | Per-site dedicated users; no shared accounts. Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| CC6.2 — Control access to authorised users | Under review | Per-site dedicated users; no shared accounts. Not fully met; under review — see G13 in the private gap register |
 | CC6.3 — Remove access when no longer required | ~ | Per-site accounts managed by `setup-docker-permissions.sh`; no automated de-provisioning workflow |
 | CC6.6 — Implement security controls to prevent exploitation of vulnerabilities | ~ | Four-layer perimeter; kernel hardening; AppArmor; seccomp. Our own images are scanned when they are built (G11) |
 | CC6.7 — Restrict transmission of confidential information | ✓ | AEAD-only TLS; TLS 1.3 only with ML-KEM hybrid key exchange at the origin; no plaintext protocols in transit |
@@ -100,7 +100,7 @@ CC1–CC5 (control environment, risk assessment, policies and procedures) are or
 | Control | Status | Implementation |
 |---|---|---|
 | CC7.1 — Detect and monitor components for changes | ~ | AIDE daily FIM and auditd (28+ rules). Alerting is under review (G14) |
-| CC7.2 — Monitor system components for anomalous behaviour | Under review | fail2ban bans SSH brute-force sources; NewRelic infrastructure monitoring where installed. Not fully met; under review — see [gaps.md](gaps.md) G10 |
+| CC7.2 — Monitor system components for anomalous behaviour | Under review | fail2ban bans SSH brute-force sources; NewRelic infrastructure monitoring where installed. Not fully met; under review — see G10 in the private gap register |
 | CC7.3 — Evaluate security events to determine if incidents | ~ | Detection tooling in place; no formal incident classification procedure |
 | CC7.4 — Respond to identified security incidents | ~ | fail2ban automated response; no documented incident response runbook |
 | CC7.5 — Identify and remediate software vulnerabilities | ~ | `unattended-upgrades` daily; our own images are scanned when they are built (G11) |
@@ -141,7 +141,7 @@ CC8 and Availability are in a strong technical position. CC6 and CC7 have infras
 
 If a SOC 2 report is required for a specific customer or commercial purpose, a readiness assessment by a SOC 2-experienced CPA firm is the first step. The technical posture described here should allow a readiness assessment to proceed efficiently.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

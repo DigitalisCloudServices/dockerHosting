@@ -1,6 +1,6 @@
 # CIS Benchmark — Debian Linux (Level 1 & Level 2)
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03 and partly edited on 2026-12-08. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -102,7 +102,7 @@ All CIS Debian controls addressable via OS-level scripts:
 |---|---|---|
 | Network parameters (kernel sysctl) | ✓ | ASLR, SYN cookies, IPv6 controls, ICMP, source routing — `harden-kernel.sh` |
 | Host-level firewall | ✓ | UFW default-deny inbound + egress allow-list — `configure-firewall.sh` |
-| Docker container egress | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy, data centre controls) are assumed to be in place — **validate per deployment**; host-level control tracked as [gaps.md](gaps.md) G1 |
+| Docker container egress | ~ | Docker bypasses UFW at host level; platform-level and network-level egress controls (Edge Firewall, VM network policy, data centre controls) are assumed to be in place — **validate per deployment**; host-level control tracked as G1 in the private gap register |
 
 **Estimated Section 3 coverage: ~92%** (strong; container egress uncontrolled at host level — assumed mitigated by platform/network controls, validate per deployment)
 
@@ -113,8 +113,8 @@ All CIS Debian controls addressable via OS-level scripts:
 | auditd configuration | ✓ | 28+ rules covering auth, privilege escalation, filesystem, network, Docker — `setup-audit.sh` |
 | Immutable audit rules | ✓ | `-e 2` flag; requires reboot to modify |
 | Log rotation | ✓ | logrotate with defined retention — `setup-logrotate.sh` |
-| Remote log shipping | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| Real-time file integrity monitoring | ~ | AIDE is daily batch; real-time FIM absent — see [gaps.md](gaps.md) |
+| Remote log shipping | Under review | Not fully met; under review — see G10 in the private gap register |
+| Real-time file integrity monitoring | ~ | AIDE is daily batch; real-time FIM absent — see the private gap register |
 
 **Estimated Section 4 coverage: ~92%** (to be re-scored)
 
@@ -126,7 +126,7 @@ All CIS Debian controls addressable via OS-level scripts:
 | PAM password policy | ✓ | 14-char minimum, complexity, 5-password history, lockout — `setup-pam-policy.sh` |
 | Account lockout | ✓ | pam_faillock: 5 attempts → 15-min ban |
 | SSH brute-force prevention | ✓ | fail2ban with progressive bans — `setup-fail2ban-enhanced.sh` |
-| Least-privilege sudo | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Least-privilege sudo | Under review | Not fully met; under review — see G13 in the private gap register |
 | MFA | ✓ (at access layer) | MFA enforced at VPN/bastion before SSH is reachable; host TOTP available as optional defence-in-depth |
 
 **Estimated Section 5 coverage: ~90%** (to be re-scored)
@@ -136,7 +136,7 @@ All CIS Debian controls addressable via OS-level scripts:
 | Area | Coverage | Implementation |
 |---|---|---|
 | Security patches | ✓ | `unattended-upgrades` applies security patches daily |
-| Container image patching | ~ | Our own images are scanned when they are built and rebuilt when a base image has changed; see [gaps.md](gaps.md) G11 |
+| Container image patching | ~ | Our own images are scanned when they are built and rebuilt when a base image has changed; see G11 in the private gap register |
 
 **Estimated Section 6 coverage: ~78%** (to be re-scored)
 
@@ -183,12 +183,12 @@ All CIS Debian controls addressable via OS-level scripts:
 
 CIS Benchmarks are hardening references rather than certification frameworks. The remaining Level 1 gaps are the items under review (G10, G13), and:
 
-- **Planned remediation**: Docker container egress at host level (G1, tracked in gaps.md); platform/network-level controls assumed in place but require deployment-specific validation
+- **Planned remediation**: Docker container egress at host level (G1, tracked in the private gap register); platform/network-level controls assumed in place but require deployment-specific validation
 - **Operational process**: Evidence collection for patch compliance (tooling exists; scheduling and retaining outputs is an operational activity)
 
 Level 2 is not a regulatory requirement for the current deployment context. USB blacklisting is a valid defence-in-depth control for Level 2 and is available via `harden-usb.sh`; on VM infrastructure where physical media access is datacenter-controlled, the practical risk is minimal. It is listed as optional rather than a gap.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 

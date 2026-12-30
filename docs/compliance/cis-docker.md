@@ -1,6 +1,6 @@
 # CIS Benchmark — Docker (v1.6)
 
-> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in [gaps.md](gaps.md).
+> **Audit note, 2026-12-23.** This page was last fully reviewed on 2026-05-03. Some claims were corrected on 2026-12-23. The scores were not recalculated and are to be re-scored. Items marked *under review* are tracked by number in the private gap register.
 
 ## Overview
 
@@ -76,7 +76,7 @@ Controls addressable by host OS and Docker daemon configuration:
 |---|---|---|
 | Separate filesystem partition for Docker | ~ | Dependent on deployment — not enforced by scripts |
 | Hardened OS and kernel parameters | ✓ | ASLR, SYN cookies, ptrace restriction, BPF, dmesg — `harden-kernel.sh` |
-| Docker group does not contain unauthorised users | Under review | Not fully met; under review — see [gaps.md](gaps.md) G13 |
+| Docker group does not contain unauthorised users | Under review | Not fully met; under review — see G13 in the private gap register |
 | AppArmor profile enabled | ✓ | docker-default profile on all containers — `setup-apparmor.sh` |
 | SELinux / AppArmor on host | ✓ | AppArmor enabled system-wide |
 | Audit rules for Docker files | ✓ | auditd rules cover Docker socket, daemon.json, container dirs — `setup-audit.sh` |
@@ -95,7 +95,7 @@ Controls addressable by host OS and Docker daemon configuration:
 | Default seccomp profile applied | ✓ | Docker's built-in default profile |
 | User namespace remapping | Optional | `userns-remap: default` — see Optional Controls |
 | No insecure registries | ✓ | No `insecure-registries` in `daemon.json` |
-| Container egress filtering | ✗ | Docker bypasses UFW; container outbound unrestricted — see [gaps.md](gaps.md) |
+| Container egress filtering | ✗ | Docker bypasses UFW; container outbound unrestricted — see the private gap register |
 
 **Section 2: ~82%**
 
@@ -114,10 +114,10 @@ Controls addressable by host OS and Docker daemon configuration:
 
 | Control | Status | Implementation |
 |---|---|---|
-| Container images scanned for vulnerabilities | Under review | Our own images are scanned when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
-| Images pulled only from trusted registries | Under review | Each site's compose file names the images. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Container images scanned for vulnerabilities | Under review | Our own images are scanned when they are built. Not fully met; under review — see G11 in the private gap register |
+| Images pulled only from trusted registries | Under review | Each site's compose file names the images. Not fully met; under review — see G11 in the private gap register |
 | Images not run as root | ~ | Not enforced in compose template; application-dependent |
-| Container image signing | Under review | Our own images are signed when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Container image signing | Under review | Our own images are signed when they are built. Not fully met; under review — see G11 in the private gap register |
 | SBOM generated | ~ | Produced for our own images when they are built |
 
 **Section 4: ~55%** (to be re-scored)
@@ -128,11 +128,11 @@ Controls addressable by host OS and Docker daemon configuration:
 |---|---|---|
 | AppArmor profile applied per container | ✓ | docker-default applied to all containers via daemon config |
 | Seccomp profile applied per container | ✓ | Default seccomp profile via daemon config |
-| `no-new-privileges` flag | Under review | Set it in each project's own compose file. Not fully met; under review — see [gaps.md](gaps.md) G15 |
+| `no-new-privileges` flag | Under review | Set it in each project's own compose file. Not fully met; under review — see G15 in the private gap register |
 | Container does not run as root | ~ | Application-dependent; not enforced in compose template |
 | Sensitive host paths not mounted | ✓ | Not mounted in generated compose templates |
 | Docker socket not mounted in containers | ~ | Not mounted by the generated compose templates for sites. Review what each project and optional agent mounts |
-| `cap_drop: [ALL]` in compose template | Under review | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`. Deployed sites: set it in each project's own compose file. Not fully met; under review — see [gaps.md](gaps.md) G15 |
+| `cap_drop: [ALL]` in compose template | Under review | Traefik: `--cap-drop ALL --cap-add NET_BIND_SERVICE`. Deployed sites: set it in each project's own compose file. Not fully met; under review — see G15 in the private gap register |
 | Read-only root filesystem | Optional | Not default; see Optional Controls |
 | Memory and CPU limits | Optional | Application-dependent; see Optional Controls |
 
@@ -145,8 +145,8 @@ Controls addressable by host OS and Docker daemon configuration:
 | Image vulnerability scanning (regular) | ~ | Our own images are scanned when they are built and once a week; `run-report.sh` scans on demand |
 | Container health monitoring | ✓ | Docker health checks; NewRelic infrastructure agent where installed (optional) |
 | AIDE covers Docker config directories | ✓ | Docker config paths included in AIDE rules — `setup-aide.sh` |
-| Centralised log management | Under review | Not fully met; under review — see [gaps.md](gaps.md) G10 |
-| Image signing / provenance | Under review | Our own images are signed when they are built. Not fully met; under review — see [gaps.md](gaps.md) G11 |
+| Centralised log management | Under review | Not fully met; under review — see G10 in the private gap register |
+| Image signing / provenance | Under review | Our own images are signed when they are built. Not fully met; under review — see G11 in the private gap register |
 | SBOM / content trust programme | ~ | SBOMs are produced for our own images — see Architectural Exceptions |
 | Formal image update cadence | ~ | Our own images are checked for base image changes every week. Third-party images change when a project changes its tag |
 
@@ -186,7 +186,7 @@ CIS Docker Benchmark sections 5 and 6 assume a container operations programme: a
 
 The daemon settings (sections 2 and 3) are covered, apart from container egress (G1). Section 1 has one item under review (G13). AppArmor and seccomp are compensating controls for section 5.
 
-Open technical gaps are tracked in [gaps.md](gaps.md).
+Open technical gaps are tracked in the private gap register.
 
 ---
 
