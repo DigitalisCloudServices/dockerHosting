@@ -322,7 +322,7 @@ PY
     _infra_artifact_changing kong.yml
     _update --skip-artifact-download --force
     [ "$status" -eq 0 ]
-    [[ "$output" == *"IN-PLACE RECREATE kong (bind-mounted config changed: ${PROJ}/kong.yml)"* ]]
+    [[ "$output" == *"GATEWAY REPLACE kong (bind-mounted config changed: ${PROJ}/kong.yml)"* ]]
     [ "$(_docker_calls | grep ' up ')" = "$(printf '%s\n' \
         'docker compose up -d --no-deps redis proxysql mariadb-primary' \
         'docker compose up -d --force-recreate --no-deps worker-ingest admin' \

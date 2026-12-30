@@ -40,6 +40,8 @@ main() {
     SCRIPT_DIR="${_here}/../lib"
     # shellcheck source=../lib/update-site-gateway.sh
     source "${_here}/../lib/update-site-gateway.sh"
+    # shellcheck source=../lib/update-site-gateway-switch.sh
+    source "${_here}/../lib/update-site-gateway-switch.sh"
     _sync_traefik_gateway_port
 }
 

@@ -219,7 +219,8 @@ for svc, cfg in json.load(sys.stdin).get('services', {}).items():
 #
 # The gateway goes last, in an `up` of its own.  Compose recreates every container
 # of one `up` before it starts any, so a gateway in the workers' group is down
-# until the slowest of them is recreated (90 s on UAT, 2026-12-22; VelaAir F2406).
+# until the slowest of them is recreated (90 s on UAT, 2026-12-22; VelaAir F2406). A second
+# gateway serves while it is replaced, memory allowing (update-site-gateway-switch.sh, F2674).
 _bluegreen_infra_up() {
     local svc files artifacts changed gateway plain="" recreate="" gateway_up="" gateway_force=""
     gateway="$(_bluegreen_gateway_service)"
@@ -231,11 +232,12 @@ _bluegreen_infra_up() {
         if [[ "${artifacts}" == *" ${svc} "* ]]; then
             recreate+="${svc} "
         elif [[ -n "${files}" ]]; then
-            _log "IN-PLACE RECREATE ${svc} (bind-mounted config changed: ${files})"
             if [[ "${svc}" == "${gateway}" ]]; then
+                _log "GATEWAY REPLACE ${svc} (bind-mounted config changed: ${files})"
                 gateway_up="${svc}"
                 gateway_force="--force-recreate"
             else
+                _log "IN-PLACE RECREATE ${svc} (bind-mounted config changed: ${files})"
                 recreate+="${svc} "
             fi
         elif [[ "${svc}" == "${gateway}" ]]; then
@@ -249,6 +251,5 @@ _bluegreen_infra_up() {
     [[ -z "${plain}" ]] || _dc_up_with_recover -d --no-deps ${plain}
     # shellcheck disable=SC2086
     [[ -z "${recreate}" ]] || _dc_up_with_recover -d --force-recreate --no-deps ${recreate}
-    # shellcheck disable=SC2086
-    [[ -z "${gateway_up}" ]] || _dc_up_with_recover -d ${gateway_force} --no-deps "${gateway_up}"
+    [[ -z "${gateway_up}" ]] || _gateway_up "${gateway_up}" "${gateway_force}"
 }
