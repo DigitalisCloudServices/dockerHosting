@@ -172,7 +172,7 @@ _up() {
     touch "$ST/noup"
     _up '_gateway_up apisix ""'
     [ "$status" -ne 0 ]
-    [[ "$output" == *"velaair-apisix-twin keeps serving on port 8545"* ]]
+    [[ "$output" == *"velaair-apisix-twin keeps serving on port 8545"*"run the update again with --force"* ]] || return 1
     [ -f "$ST/velaair-apisix-twin" ]
     _traefik_on 8545
 }

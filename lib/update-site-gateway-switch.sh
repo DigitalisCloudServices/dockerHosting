@@ -128,7 +128,8 @@ _gw_move_traefik() {
     sleep "${GATEWAY_SETTLE_S:-5}"
 }
 
-# The gateway behind port <port> answers through Traefik, for the first host of the site's own file
+# The gateway behind port <port> answers through Traefik (or around it, when Traefik demands a client
+# certificate: _gateway_wait_healthy), for the first host of the site's own file
 # (an extra file's host, api. or tiles., need not serve /api/v1/health).
 _gw_answers() {
     local file host
@@ -136,7 +137,7 @@ _gw_answers() {
     [[ $'\n'"$(_gw_traefik_files "$1")"$'\n' == *$'\n'"${file}"$'\n'* ]] || return 1
     # shellcheck disable=SC2016 # the backquotes are Traefik's
     host="$(grep -oE 'Host\(`[^`]+`\)' "${file}" | head -1 | sed -E 's/Host\(`([^`]+)`\)/\1/' || true)"
-    [[ -n "${host}" ]] && _gateway_wait_healthy "${host}"
+    [[ -n "${host}" ]] && _gateway_wait_healthy "${host}" "$1" "${file}"
 }
 
 _gw_remove_twin() {
@@ -184,7 +185,7 @@ _gw_replace_behind_twin() {
         fi
     fi
     _gw_move_traefik "${port}" "${twin_port}" || _warn "Gateway: a Traefik file still names port ${port}; set it to ${twin_port} by hand"
-    _warn "Gateway: the new ${svc} did not come up; ${twin} keeps serving on port ${twin_port}. Fix ${svc} and run the update again."
+    _warn "Gateway: the new ${svc} did not come up; ${twin} keeps serving on port ${twin_port}. Fix ${svc} and run the update again with --force (this one has already recorded its hashes, so a plain run finds nothing to do)."
     return 1
 }
 

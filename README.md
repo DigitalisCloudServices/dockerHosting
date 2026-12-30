@@ -230,6 +230,8 @@ Config files are written to `/etc/traefik/dynamic/<site-name>.yml`.
 
 **Replacing the gateway without a gap.** On a blue/green site (`BLUE_GREEN_ENABLED=true`) `update-site.sh` replaces the gateway behind a temporary second one (`lib/update-site-gateway-switch.sh`): it starts the second on a free loopback port (8544-8643), waits until it is healthy, points every Traefik file of the site at it, recreates the gateway, points Traefik back and removes the second. If memory does not hold a second gateway (its use now plus 256 MiB), the gateway is recreated in place, with a few seconds of errors. If the second does not start, the live gateway stays and the update stops. If the new gateway does not come up, the second keeps serving and the next gateway update carries on from there. Sites without blue/green are recreated in place.
 
+**When Traefik demands a client certificate** (`tls.options.default.clientAuth`, e.g. Cloudflare Authenticated Origin Pulls), no request from the server itself gets through Traefik, so the gateway checks cannot either. They never weaken the control or need a client key. Traefik's own refusal (TLS alert `certificate required`) shows that it is up; a Traefik that does not answer at all is still a failure. The updater then checks two things instead: Traefik's API (`127.0.0.1:8080/api/rawdata`, login from `/etc/traefik/dashboard-credentials`) says it forwards the site's host to the new port, and that port itself answers `/health` and `/api/v1/health` with a certificate that verifies against the CA in the site's Traefik file. If the API cannot be read, the port alone decides and the log says `WARN ... NOT VERIFIED that Traefik forwards ...`: check the site from outside. No local check proves that a public request gets through Traefik's middlewares on such a server.
+
 ### SSL certificates
 
 | Mode | How |
@@ -974,14 +976,15 @@ file at `${GATEWAY_LIVE_PORT:-KONG_HTTPS_PORT}` with `scripts/update-traefik-por
 reload and checks `/health` and `/api/v1/health` **through Traefik** (the site's `Host()` rule, SNI included;
 retried for at most 20 s). `/health` must answer 200; `/api/v1/health` must answer 200, or 200 or 401 on a
 host with the F177 basic-auth gate on (`KONG_BASIC_AUTH_ENABLED` is anything but `false`, as on UAT); any
-other status (5xx, 404, no answer) fails. A fresh `deploy-site.sh` runs the same step
+other status (5xx, 404, no answer) fails. On a server whose Traefik demands a client certificate the check
+goes around Traefik instead (see "When Traefik demands a client certificate" above). A fresh `deploy-site.sh` runs the same step
 (`scripts/sync-traefik-gateway-port.sh`) after it writes the Traefik file, so a host the post-start hook
 already switched does not stay on Kong until its next update. **Rollback, automatic:** if either check fails it puts Kong's port back, removes
 `GATEWAY_LIVE_PORT` from the `.env`, writes `secrets/gateway/switch-failed` (`time=` and `reason=` lines) and
 logs a `WARN`; the update itself still succeeds and Kong keeps serving. A move onto Kong's port is never
 checked, so a revert cannot loop. **Rollback, by hand:** remove the `GATEWAY_LIVE_PORT` line and run
 `scripts/update-traefik-port.sh <site>` (or the next update does it). Code: `lib/update-site-gateway.sh`;
-tests: `tests/test_gateway_switch.bats`.
+tests: `tests/test_gateway_switch.bats`, `tests/test_gateway_client_auth.bats`.
 
 Trigger an immediate update:
 

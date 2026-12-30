@@ -12,6 +12,13 @@
 # F177 basic-auth gate is on) and, if either fails, puts Kong's port back,
 # so a bad switch never costs the site its gateway.
 #
+# A Traefik that demands a client certificate (tls.options clientAuth, e.g. Cloudflare Authenticated
+# Origin Pulls) ends every local handshake, so nothing on this host can go through it. The control
+# stays as it is. Its own TLS alert shows that Traefik is up, and the check is then made in two
+# halves (_gateway_check_around_traefik): Traefik's API must say that it forwards the site to the
+# port, and the port itself must answer the same two paths with a certificate Traefik would accept.
+# An API that cannot be read is logged as a WARN and does not fail the check.
+#
 # Files and variables (the contract with the site's hook):
 #   .env  GATEWAY_LIVE_PORT        read; removed on a failed switch
 #   .env  KONG_HTTPS_PORT          read; the port restored on failure
@@ -19,19 +26,65 @@
 #   secrets/gateway/switch-failed  written on failure; two lines: "time=<UTC ISO-8601>" and
 #                                  "reason=<text>".  The hook finds it, holds the site on Kong and
 #                                  never retries by itself.
-# Tunables (environment): TRAEFIK_DYNAMIC_DIR, TRAEFIK_HTTPS_PORT (443), GATEWAY_CHECK_TIMEOUT
-# (seconds, at most 20), GATEWAY_CHECK_INTERVAL (seconds between rounds, 2).
+#   ${TRAEFIK_DIR}/dashboard-credentials  read; the API login install-traefik.sh stored there
+# Tunables (environment): TRAEFIK_DIR (/etc/traefik), TRAEFIK_DYNAMIC_DIR, TRAEFIK_HTTPS_PORT (443),
+# TRAEFIK_API_PORT (8080), GATEWAY_CHECK_TIMEOUT (seconds, at most 20), GATEWAY_CHECK_INTERVAL
+# (seconds between rounds, 2).
 #
 # Also run by scripts/sync-traefik-gateway-port.sh, which deploy-site.sh calls on a fresh deploy.
 #
 # Uses from update-site.sh: _log _warn _dotenv_get, PROJECT_DIR DOTENV SCRIPT_DIR.
 
-# Print the HTTP status Traefik answers for <path> on host <host>, or 000 when it cannot connect.
+# Print the HTTP status Traefik answers for <path> on host <host>, 000 when it cannot connect, or
+# client-cert when Traefik is up and refuses the handshake for want of a client certificate.
 # Goes to the local websecure port with --resolve so the SNI and Host header are the site's own.
 _gateway_probe() {
-    local host="$1" path="$2" port="${TRAEFIK_HTTPS_PORT:-443}"
-    curl -sk -o /dev/null -w '%{http_code}' --max-time 3 \
-        --resolve "${host}:${port}:127.0.0.1" "https://${host}:${port}${path}" 2> /dev/null || echo 000
+    local host="$1" path="$2" port="${TRAEFIK_HTTPS_PORT:-443}" out
+    if out="$(curl -sSk -o /dev/null -w '%{http_code}' --max-time 3 \
+        --resolve "${host}:${port}:127.0.0.1" "https://${host}:${port}${path}" 2>&1)"; then
+        printf '%s' "${out}"
+    elif [[ "${out}" == *"certificate required"* || "${out}" == *"reason(1116)"* ]]; then
+        # TLS 1.3 alert 116, certificate_required. LibreSSL prints the number only (1000 + 116).
+        printf client-cert
+    else
+        printf 000
+    fi
+}
+
+# Print the HTTP status the gateway itself answers for <path> on loopback port <port>. Connects as
+# Traefik does: by IP, so without SNI, and checking the certificate against the CA in the site's
+# Traefik file <file>. A site without one has no CA to check against (insecureSkipVerify).
+_gateway_probe_port() {
+    local host="$1" path="$2" port="$3" file="$4" ca tls=(-k)
+    ca="$(grep -A1 'rootCAs:' "${file}" | grep -oE "/[^] \"',]+" | head -1 || true)"
+    [[ -z "${ca}" ]] || tls=(--cacert "${ca}")
+    # On a failed connection curl prints 000 itself.
+    curl -s "${tls[@]}" -o /dev/null -w '%{http_code}' --max-time 3 -H "Host: ${host}" \
+        "https://127.0.0.1:${port}${path}" 2> /dev/null || true
+}
+
+# Print the loopback ports that Traefik's own API says it forwards <host> to, one per line. This is
+# the configuration it is serving, not the file on disk. Fail when the API cannot be read.
+_gateway_traefik_ports() {
+    local password
+    password="$(sed -n 's/^password: *//p' "${TRAEFIK_DIR:-/etc/traefik}/dashboard-credentials" 2> /dev/null || true)"
+    [[ -n "${password}" ]] || return 1
+    # The password goes in on stdin, so that it never shows in the process list.
+    printf 'user = "admin:%s"\n' "${password}" |
+        curl -sf --max-time 3 -K - "http://127.0.0.1:${TRAEFIK_API_PORT:-8080}/api/rawdata" 2> /dev/null |
+        python3 -c '
+import json, sys
+raw = json.load(sys.stdin)
+for name, router in raw["routers"].items():
+    if "Host(`" + sys.argv[1] + "`)" not in router.get("rule", ""):
+        continue
+    ref = router.get("service", "")
+    service = raw["services"].get(ref if "@" in ref else ref + "@" + name.rsplit("@", 1)[-1], {})
+    if "disabled" in (router.get("status"), service.get("status")):
+        continue
+    for server in service.get("loadBalancer", {}).get("servers", []):
+        print(server["url"].rsplit(":", 1)[-1])
+' "$1" 2> /dev/null
 }
 
 # Succeed when <status> is acceptable for <path> through Traefik.  /health is outside the F177
@@ -44,24 +97,53 @@ _gateway_status_ok() {
     [[ "${path}" == /api/v1/health && "${gate}" == on && "${status}" == 401 ]]
 }
 
-# Succeed once /health and /api/v1/health both answer acceptably (_gateway_status_ok) through
-# Traefik for <host>.  The gate is off only when KONG_BASIC_AUTH_ENABLED is exactly "false" in
-# the .env (the compose file gives APISIX the same value).  Retries every GATEWAY_CHECK_INTERVAL
-# seconds for at most GATEWAY_CHECK_TIMEOUT (capped at 20) so the whole step stays under 30 s even
-# when each probe waits out its own 3 s limit.
+# One round of the check for a Traefik that demands a client certificate: its API must name <port>
+# for <host>, and the port itself must answer. On failure say why in <why>, the caller's variable.
+_gateway_check_around_traefik() {
+    local host="$1" port="$2" file="$3" gate="$4" ports known=true health api
+    ports="$(_gateway_traefik_ports "${host}")" || known=false
+    ports="${ports//$'\n'/ }"
+    if [[ "${known}" == true && " ${ports} " != *" ${port} "* ]]; then
+        why="Traefik's API says it forwards ${host} to port ${ports:-none}, not ${port}"
+        return 1
+    fi
+    health="$(_gateway_probe_port "${host}" /health "${port}" "${file}")"
+    api="$(_gateway_probe_port "${host}" /api/v1/health "${port}" "${file}")"
+    if ! _gateway_status_ok /health "${health}" "${gate}" || ! _gateway_status_ok /api/v1/health "${api}" "${gate}"; then
+        why="port ${port} itself answers ${health} on /health and ${api} on /api/v1/health"
+        return 1
+    fi
+    if [[ "${known}" == true ]]; then
+        _log "Gateway: Traefik demands a client certificate, so its API was read (${host} goes to port ${port}) and port ${port} was checked directly"
+    else
+        _warn "Gateway: NOT VERIFIED that Traefik forwards ${host} to port ${port}: it demands a client certificate and its API cannot be read. Port ${port} itself answers; check the site from outside."
+    fi
+}
+
+# Succeed once /health and /api/v1/health both answer acceptably (_gateway_status_ok) for <host>,
+# through Traefik; or, when Traefik demands a client certificate, around it, for the gateway on
+# <port> and the site's Traefik file <file>.  The gate is off only when KONG_BASIC_AUTH_ENABLED is
+# exactly "false" in the .env (the compose file gives APISIX the same value).  Retries every
+# GATEWAY_CHECK_INTERVAL seconds for at most GATEWAY_CHECK_TIMEOUT (capped at 20) so the whole step
+# stays around 30 s even when each probe waits out its own 3 s limit.
 _gateway_wait_healthy() {
-    local host="$1" timeout="${GATEWAY_CHECK_TIMEOUT:-20}" gate=on end
+    local host="$1" port="$2" file="$3" timeout="${GATEWAY_CHECK_TIMEOUT:-20}" gate=on end health why=""
     [[ "$(_dotenv_get KONG_BASIC_AUTH_ENABLED || true)" != false ]] || gate=off
     [[ "${timeout}" -le 20 ]] || timeout=20
     end=$((SECONDS + timeout))
     while :; do
-        if _gateway_status_ok /health "$(_gateway_probe "$host" /health)" "${gate}" &&
+        health="$(_gateway_probe "$host" /health)"
+        if [[ "${health}" == client-cert ]]; then
+            if _gateway_check_around_traefik "${host}" "${port}" "${file}" "${gate}"; then return 0; fi
+        elif _gateway_status_ok /health "${health}" "${gate}" &&
             _gateway_status_ok /api/v1/health "$(_gateway_probe "$host" /api/v1/health)" "${gate}"; then
             return 0
         fi
-        [[ "${SECONDS}" -lt "${end}" ]] || return 1
+        [[ "${SECONDS}" -lt "${end}" ]] || break
         sleep "${GATEWAY_CHECK_INTERVAL:-2}"
     done
+    [[ -z "${why}" ]] || _warn "Gateway: Traefik demands a client certificate, so it was checked from beside it: ${why}"
+    return 1
 }
 
 # Put Kong's port back after a failed switch: Traefik first, then drop GATEWAY_LIVE_PORT from the
@@ -87,7 +169,7 @@ _gateway_verify_or_revert() {
     host="$(grep -oE 'Host\(`[^`]+`\)' "${file}" | head -1 | sed -E 's/Host\(`([^`]+)`\)/\1/' || true)"
     if [[ -z "${host}" ]]; then
         _gateway_switch_failed "${site}" "${kong}" "no Host() rule in ${file} to check through Traefik" "${file}"
-    elif _gateway_wait_healthy "${host}"; then
+    elif _gateway_wait_healthy "${host}" "${target}" "${file}"; then
         _log "Gateway: Traefik now serves ${site} from port ${target}; /health and /api/v1/health answer 200"
     else
         _gateway_switch_failed "${site}" "${kong}" "/health or /api/v1/health did not answer 200 through Traefik on port ${target}" "${file}"

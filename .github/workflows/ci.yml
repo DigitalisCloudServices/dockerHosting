@@ -90,6 +90,7 @@ jobs:
         run: >-
           bats --recursive tests/lib/ tests/test_compose_overlays.bats
           tests/test_blue_green.bats tests/test_gateway_switch.bats
+          tests/test_gateway_replace.bats tests/test_gateway_client_auth.bats
           tests/test_kong_port.bats tests/test_gateway_live_port.bats
           tests/test_channel_trust.bats
 
