@@ -2,7 +2,7 @@
 
 Server setup and deployment automation for Debian Trixie servers hosting Docker-based applications.
 
-**Boundary proxy:** [Traefik v3.6](https://traefik.io/traefik/) — self-signed SSL out of the box, hostname-based routing, zero-reload config via file provider.
+**Boundary proxy:** [Traefik v3.8](https://traefik.io/traefik/) — self-signed SSL out of the box, hostname-based routing, zero-reload config via file provider.
 
 > **Upgrading an existing host:** TLS 1.3 + post-quantum key exchange, verified backend TLS and the RSA deprecation are applied by re-running `setup.sh`; the manual steps are in [docs/upgrading-pq-crypto.md](docs/upgrading-pq-crypto.md).
 
@@ -34,7 +34,7 @@ sudo ./setup.sh
 - Pins `/etc/fstab` to filesystem UUIDs where it names disks by kernel device name ([details](#pin-etcfstab-to-uuids))
 - Installs Docker and Docker Compose
 - Installs essential packages (git, curl, make, etc.)
-- **Installs Traefik v3.6** as the boundary proxy (replaces nginx at the host level)
+- **Installs Traefik v3.8** as the boundary proxy (replaces nginx at the host level)
 - Configures firewall (UFW) with default-deny inbound and egress allow-list
 - Sets up security hardening (kernel params, NTP, AppArmor, SSH, fail2ban, audit logging, AIDE FIM)
 - Sets up automated security updates
@@ -286,12 +286,13 @@ The password is stored as a bcrypt hash (`mkpasswd`, from the `whois` package); 
 
 `install-traefik.sh` is idempotent: if a `traefik:<version>`-tagged container is already running, a plain re-run is a no-op. That check alone used to be too coarse — a static-config change (e.g. re-vendoring the Cloudflare IP list) would never deploy to an already-running host, because the image tag matched and the script exited before writing anything.
 
-The installer now also compares the deployed `/etc/traefik/traefik.yml` against what the current template + `cloudflare-ips.txt` would render (`config_drifted` in `scripts/install-traefik.sh`). Three outcomes:
+The installer now also compares the deployed `/etc/traefik/traefik.yml` against what the current template + `cloudflare-ips.txt` would render (`config_drifted` in `scripts/install-traefik.sh`). The outcomes:
 
 | State | Result |
 |---|---|
 | Same image tag, config matches | No restart. Dynamic files are brought up to date in place: TLS policy (verified, rolled back on failure), shared middleware, dashboard hash (apr1 → bcrypt), backend CAs |
 | Same image tag, config **drifted** | Reinstall automatically — non-interactive, no firewall prompt, existing dashboard credentials preserved |
+| Another image tag | Container replaced, sites offline for a few seconds — no questions, existing dashboard credentials preserved |
 | `--force` | Always reinstalls (existing behaviour — interactive firewall prompt, dashboard password rotated) |
 
 A drift-triggered reinstall re-renders the static config, restarts the Traefik container so it picks up the change (then runs the same TLS policy check), and skips both the nginx-migration prompt and the port-8080 firewall prompt (`prompt_firewall_8080`) so an unattended run never blocks on `read`. It also does **not** rotate the dashboard password — `write_configs` reuses the password already on disk at `/etc/traefik/dashboard-credentials` (re-hashed with bcrypt) instead of calling `generate_dashboard_password`. Manual `--force` is unchanged: it always regenerates the dashboard password and prompts interactively, as before.
@@ -680,7 +681,7 @@ See [docs/compliance.md](docs/compliance.md) for full framework mapping (ISO 270
 - Lifecycle hooks — optional `bootstrap` and `update` hooks (`pre-start` / `post-start`) declared in the site's `infra/lifecycle-hooks.json`
 - Atomic artifact swap — `cp` + `mv` prevents Docker bind-mount race condition
 - Systemd timer — 15-minute poll with ±5 min jitter; manual trigger via `update-now` helper
-- Traefik v3.6 boundary proxy — hostname routing, self-signed SSL, zero-reload config
+- Traefik v3.8 boundary proxy — hostname routing, self-signed SSL, zero-reload config
 
 ## Artifact Pipeline
 

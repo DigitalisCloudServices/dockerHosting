@@ -35,9 +35,9 @@ Docker is installed from Docker Inc.'s official APT repository, not the Debian p
 
 | Component | Version | Source | License |
 |---|---|---|---|
-| Traefik | **v3.6** (pinned) | traefik Docker Hub image | MIT |
+| Traefik | **v3.8.3** (pinned) | traefik Docker Hub image | MIT |
 
-Traefik runs as a Docker container managed by `install-traefik.sh`. The version is pinned via the `TRAEFIK_VERSION` environment variable (default `v3.6`). Each site route uses the `security-headers` middleware (HSTS 1 year, includeSubdomains, preload; X-Frame-Options deny; X-Content-Type-Options nosniff) and a retry middleware.
+Traefik runs as a Docker container managed by `install-traefik.sh`. The version is pinned via the `TRAEFIK_VERSION` environment variable (default `v3.8.3`; a plain re-run on a server with another version replaces the container and keeps the dashboard password). Each site route uses the `security-headers` middleware (HSTS 1 year, includeSubdomains, preload; X-Frame-Options deny; X-Content-Type-Options nosniff) and a retry middleware.
 
 ---
 
@@ -128,7 +128,7 @@ The following are first-party shell scripts maintained in this repository. They 
 | `setup.sh` | Bootstrap entrypoint — orchestrates all below |
 | `scripts/install-packages.sh` | Installs system packages from `config/packages.list` |
 | `scripts/install-docker.sh` | Installs Docker CE from Docker Inc. APT repo |
-| `scripts/install-traefik.sh` | Deploys Traefik v3.6 container; migrates nginx if present |
+| `scripts/install-traefik.sh` | Deploys the Traefik container; migrates nginx if present |
 | `scripts/configure-firewall.sh` | Configures UFW default-deny inbound |
 | `scripts/harden-kernel.sh` | Applies sysctl hardening (ASLR, SYN cookies, ptrace, BPF) |
 | `scripts/setup-ntp.sh` | Configures chrony with ≥2 sources |
@@ -184,7 +184,7 @@ trivy fs --format spdx-json --output sbom-host.spdx.json /
 docker ps --format '{{.Image}}' | sort -u
 
 # Generate SBOM for each image (example)
-trivy image --format cyclonedx --output sbom-traefik.cdx.json traefik:v3.6
+trivy image --format cyclonedx --output sbom-traefik.cdx.json traefik:v3.8.3
 ```
 
 **Installed Debian packages only (plain text):**

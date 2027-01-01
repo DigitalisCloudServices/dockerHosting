@@ -2,7 +2,7 @@
 export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 
 #############################################
-# Install Traefik v3.6 as Boundary Proxy
+# Install Traefik as Boundary Proxy
 #
 # Replaces system-level nginx with a Docker-based
 # reverse proxy using the file provider.
@@ -16,7 +16,7 @@ export PATH="$PATH:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 set -euo pipefail
 
 # Environment-overridable paths (used by tests to redirect to temp dirs)
-TRAEFIK_VERSION="${TRAEFIK_VERSION:-v3.6}"
+TRAEFIK_VERSION="${TRAEFIK_VERSION:-v3.8.3}"
 TRAEFIK_DIR="${TRAEFIK_DIR:-/etc/traefik}"
 TRAEFIK_DYNAMIC_DIR="${TRAEFIK_DYNAMIC_DIR:-${TRAEFIK_DIR}/dynamic}"
 TRAEFIK_CERTS_DIR="${TRAEFIK_CERTS_DIR:-${TRAEFIK_DIR}/certs}"
@@ -429,7 +429,7 @@ write_configs() {
     # rotate the operator's existing dashboard password; it is re-hashed with
     # bcrypt so an old apr1 hash does not survive.
     if [[ "$DRIFT_REINSTALL" == true ]] && [[ -n "$(_existing_dashboard_password)" ]]; then
-        log_info "Drift reinstall — preserving existing dashboard credentials"
+        log_info "Preserving existing dashboard credentials"
         DASHBOARD_PASSWORD="$(_existing_dashboard_password)"
         DASHBOARD_HASH=$(_bcrypt_hash "$DASHBOARD_PASSWORD")
         write_dashboard_config
@@ -656,11 +656,15 @@ main() {
             upgrade_in_place || exit 1
             exit 0
         fi
+    elif [[ "$FORCE" == false ]] && [[ "$running_image" == traefik:* ]]; then
+        # Another version: replace the container, keep the dashboard password, ask nothing.
+        log_info "Changing Traefik from ${running_image#traefik:} to ${TRAEFIK_VERSION} (the sites are offline for a few seconds)"
+        DRIFT_REINSTALL=true
     fi
 
     log_info "Installing Traefik ${TRAEFIK_VERSION}..."
     if [[ "$DRIFT_REINSTALL" == true ]]; then
-        log_info "Drift-triggered reinstall on an existing Traefik host — skipping nginx-migration check"
+        log_info "Existing Traefik host — skipping nginx-migration check"
     else
         check_nginx_migration
     fi
@@ -676,7 +680,7 @@ main() {
     TLS_POLICY_CHANGED=true
     check_tls_policy || log_warn "Traefik is running without the dockerHosting TLS policy — fix it and re-run this script"
     if [[ "$DRIFT_REINSTALL" == true ]]; then
-        log_info "Drift-triggered reinstall — skipping firewall prompt (re-run with --force interactively to review firewall rules)"
+        log_info "Existing Traefik host — skipping firewall prompt (re-run with --force interactively to review firewall rules)"
     else
         prompt_firewall_8080
     fi

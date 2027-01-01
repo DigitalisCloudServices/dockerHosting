@@ -1125,7 +1125,7 @@ main() {
     echo "  ✓ SSH hardening (key-only auth, rate limiting)"
     echo "  ✓ fail2ban protection (SSH brute-force prevention)"
     if docker ps --filter "name=^traefik$" --filter "status=running" --format "{{.Names}}" 2> /dev/null | grep -q "^traefik$"; then
-        echo "  ✓ Traefik v3.6 reverse proxy (ports 80/443, dashboard on :8080 — BasicAuth protected)"
+        echo "  ✓ Traefik v3.8 reverse proxy (ports 80/443, dashboard on :8080 — BasicAuth protected)"
         if [ -f "/etc/traefik/dashboard-credentials" ]; then
             echo "    Dashboard credentials: /etc/traefik/dashboard-credentials"
         fi

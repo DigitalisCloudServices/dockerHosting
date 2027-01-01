@@ -316,7 +316,7 @@ EOF
     local docker_log="$BATS_TEST_TMPDIR/docker.log"
     create_call_log_mock "docker" "$docker_log"
     start_traefik
-    grep -q "pull traefik:v3.6" "$docker_log"
+    grep -q "pull traefik:v3.8.3" "$docker_log"
 }
 
 @test "start_traefik: uses host network mode" {
@@ -566,13 +566,13 @@ _patch_and_run_main() {
     run bash "$patched"
 }
 
-_mock_docker_running_v36() {
-    local log="$1"
+_mock_docker_running() {
+    local log="$1" version="${2:-v3.8.3}"
     cat > "$MOCK_BIN/docker" <<MOCK_BODY
 #!/bin/bash
 echo "\$*" >> "$log"
 case "\$*" in
-    *"--format {{.Config.Image}}"*) echo "traefik:v3.6" ;;
+    *"--format {{.Config.Image}}"*) echo "traefik:$version" ;;
     *"--format {{.State.Running}}"*) echo "true" ;;
 esac
 exit 0
@@ -582,7 +582,7 @@ MOCK_BODY
 
 @test "main: no drift — already-running Traefik is left alone (no container restart)" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     render_traefik_config > "$TRAEFIK_DIR/traefik.yml"
 
     _patch_and_run_main
@@ -591,9 +591,26 @@ MOCK_BODY
     ! grep -q "rm -f traefik" "$docker_log"
 }
 
+@test "main: another version is replaced, keeps the dashboard password and asks nothing" {
+    local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
+    _mock_docker_running "$docker_log" v3.6
+    create_mock_with_body "ufw" 'echo "Status: active"; exit 0'
+    render_traefik_config > "$TRAEFIK_DIR/traefik.yml"
+    printf 'username: admin\npassword: preexistingpassword1234567890\n' \
+        > "$TRAEFIK_DIR/dashboard-credentials"
+
+    _patch_and_run_main
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"from v3.6 to v3.8.3"* ]]
+    [[ "$output" != *"Options:"* ]]
+    grep -q "rm -f traefik" "$docker_log"
+    grep -q "pull traefik:v3.8.3" "$docker_log"
+    assert_file_contains "$TRAEFIK_DIR/dashboard-credentials" "preexistingpassword1234567890"
+}
+
 @test "main: config drift on a running Traefik triggers a non-interactive reinstall" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     create_mock_with_body "ufw" 'echo "Status: active"; exit 0'
 
     echo "entryPoints:
@@ -615,7 +632,7 @@ MOCK_BODY
 
 @test "main: drift reinstall does not prompt (no ufw warning reaches output)" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     create_mock_with_body "ufw" 'echo "Status: active"; exit 0'
     echo "stale" > "$TRAEFIK_DIR/traefik.yml"
 
@@ -626,7 +643,7 @@ MOCK_BODY
 
 @test "main: drift reinstall preserves existing dashboard credentials (no rotation)" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     echo "stale" > "$TRAEFIK_DIR/traefik.yml"
 
     mkdir -p "$TRAEFIK_DYNAMIC_DIR"
@@ -661,7 +678,7 @@ MOCK_BODY
     [ "$first" = "X25519MLKEM768" ]
 }
 
-@test "tls.yml: only curve names verified against Traefik v3.6 (an unknown one takes every site down)" {
+@test "tls.yml: only curve names verified against Traefik v3.8.3 (an unknown one takes every site down)" {
     local name
     while read -r name; do
         case "$name" in
@@ -764,7 +781,7 @@ MOCK_BODY
 
 @test "main: no drift — running Traefik gets the TLS policy and bcrypt hash in place, no restart" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     render_traefik_config > "$TRAEFIK_DIR/traefik.yml"
     mkdir -p "$TRAEFIK_DYNAMIC_DIR"
     printf 'username: admin\npassword: keepthispassword\n' > "$TRAEFIK_DIR/dashboard-credentials"
@@ -780,7 +797,7 @@ MOCK_BODY
 
 @test "main: no drift — sites under the apps dir get their backend CA synced" {
     local docker_log="$BATS_TEST_TMPDIR/docker-main.log"
-    _mock_docker_running_v36 "$docker_log"
+    _mock_docker_running "$docker_log"
     render_traefik_config > "$TRAEFIK_DIR/traefik.yml"
     mkdir -p "$TRAEFIK_DYNAMIC_DIR" "$DEPLOYED_APPS_DIR/shop" "$DEPLOYED_APPS_DIR/elsewhere-only"
     echo 'rule: "Host(`shop.example.com`)"' > "$TRAEFIK_DYNAMIC_DIR/shop.yml"
